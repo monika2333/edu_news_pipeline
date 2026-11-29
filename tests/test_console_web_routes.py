@@ -1089,7 +1089,9 @@ def test_sort_mode_hides_incompatible_review_toolbar_controls() -> None:
 
     assert response.status_code == 200
     html = response.text
-    assert 'class="search-group sort-incompatible"' in html
+    # 搜索本页在排序模式下也要可用（2026-11-29 用户要求恢复）。
+    assert 'class="search-group"' in html
+    assert 'class="search-group sort-incompatible"' not in html
     assert 'class="bulk-group sort-incompatible"' in html
     assert 'class="btn btn-secondary sort-incompatible" id="btn-check-duplicates"' in html
     assert "#review-tab.review-sort-mode .sort-incompatible" in review_css

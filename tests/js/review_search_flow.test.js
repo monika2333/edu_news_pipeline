@@ -109,3 +109,29 @@ test('RS5：清空按钮恢复全部卡片', async () => {
         assert.deepEqual(visibleCardIds(page), ['r1', 'r2']);
     } finally { page.close(); }
 });
+
+test('RS6：排序模式下搜索仍可用，切换模式后过滤条件保留', async () => {
+    const page = await bootReviewPage([
+        reviewItem('r1', '市教委发布寒假安排'),
+        reviewItem('r2', '大学科研成果转化落地'),
+    ]);
+    try {
+        page.document.getElementById('btn-toggle-sort').click();
+        await waitForCondition(() => page.document.querySelector('.sort-group-body .article-card'));
+        assert.ok(
+            !page.document.querySelector('#review-tab .search-group').classList.contains('sort-incompatible'),
+            '搜索框不应在排序模式下隐藏'
+        );
+
+        search(page, '寒假');
+        assert.deepEqual(visibleCardIds(page), ['r1']);
+
+        page.document.getElementById('btn-toggle-sort').click();
+        await waitForCondition(() => !page.document.querySelector('.sort-group-body .article-card'));
+        assert.deepEqual(visibleCardIds(page), ['r1']);
+
+        page.document.getElementById('btn-toggle-sort').click();
+        await waitForCondition(() => page.document.querySelector('.sort-group-body .article-card'));
+        assert.deepEqual(visibleCardIds(page), ['r1']);
+    } finally { page.close(); }
+});

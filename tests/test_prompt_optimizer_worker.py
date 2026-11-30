@@ -862,7 +862,7 @@ def test_one_prompt_error_does_not_block_the_next_prompt(monkeypatch) -> None:
     ("prompt_key", "floor"),
     [
         ("internal_positive", 50),
-        ("external_positive", 70),
+        ("external_positive", 75),
         ("external_negative", 60),
         ("internal_negative", 60),
     ],
@@ -894,7 +894,7 @@ def test_submission_threshold_follows_prompt_key(monkeypatch, prompt_key, floor)
     ("prompt_key", "floor"),
     [
         ("internal_positive", 50),
-        ("external_positive", 70),
+        ("external_positive", 75),
         ("external_negative", 60),
         ("internal_negative", 60),
     ],
@@ -1486,7 +1486,7 @@ def test_candidate_confirm_unparseable_fails_attempt_then_recovers(monkeypatch) 
 def test_oct31_night_scenario_under_new_rules(monkeypatch) -> None:
     """复现 2026-10-31 internal_positive 场景：波动案例不进 T，降 3–4 分不算改坏。
 
-    参照案例的分数按 external_positive 的 70 分达标线平移；首版实测共用 60 分线。
+    参照案例的分数按 external_positive 的 75 分达标线平移；首版实测共用 60 分线。
     """
     _patch_prompt(monkeypatch)
     feedback = [
@@ -1496,7 +1496,7 @@ def test_oct31_night_scenario_under_new_rules(monkeypatch) -> None:
         _feedback_row("t-hard"),
     ]
     submissions = [
-        _submission_row(f"r{index}", stored_score=72) for index in range(7)
+        _submission_row(f"r{index}", stored_score=77) for index in range(7)
     ]
     optimization = _FakeOptimization(feedback=feedback, submissions=submissions)
     rows = {
@@ -1512,15 +1512,15 @@ def test_oct31_night_scenario_under_new_rules(monkeypatch) -> None:
         "t-real": {"cur": [55, 55], "cand": [66, 66]},
         # t-hard 两次 50/52 → 起点 52，候选 58 仍不达标 → 未变化。
         "t-hard": {"cur": [50, 52], "cand": [58, 58]},
-        # 参照：旧分 71–73，候选只降 3–4 分的三条（原 10-31 被判改坏的其中三条）。
-        "r0": {"cur": [71], "cand": [68, 68]},
-        "r1": {"cur": [72], "cand": [68, 68]},
-        "r2": {"cur": [73], "cand": [69, 69]},
-        # 真实改坏：降 11 分且跌破 70 分线，两次确认都成立。
-        "r3": {"cur": [71], "cand": [60, 60]},
-        "r4": {"cur": [75], "cand": [80, 80]},
-        "r5": {"cur": [76], "cand": [80, 80]},
-        "r6": {"cur": [77], "cand": [80, 80]},
+        # 参照：旧分 76–78，候选只降 3–4 分的三条（原 10-31 被判改坏的其中三条）。
+        "r0": {"cur": [76], "cand": [73, 73]},
+        "r1": {"cur": [77], "cand": [73, 73]},
+        "r2": {"cur": [78], "cand": [74, 74]},
+        # 真实改坏：降 11 分且跌破 75 分线，两次确认都成立。
+        "r3": {"cur": [76], "cand": [65, 65]},
+        "r4": {"cur": [80], "cand": [85, 85]},
+        "r5": {"cur": [81], "cand": [85, 85]},
+        "r6": {"cur": [82], "cand": [85, 85]},
     }
 
     result = worker.run(

@@ -18,7 +18,7 @@ FEEDBACK_SCORE_MARGIN = 10.0
 # 改提示词档位时必须同步检查这里。
 SUBMITTED_SCORE_FLOORS: Mapping[str, float] = {
     "internal_positive": 50.0,  # T3 下沿
-    "external_positive": 70.0,  # T1 下沿
+    "external_positive": 75.0,  # T1 下沿
     "external_negative": 60.0,  # T2 下沿（不变）
     "internal_negative": 60.0,  # 暂无分档，沿用原值
 }

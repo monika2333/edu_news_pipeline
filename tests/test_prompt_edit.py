@@ -192,7 +192,7 @@ def test_submitted_score_floors_cover_all_scoring_prompts() -> None:
     assert set(SUBMITTED_SCORE_FLOORS) == set(SCORING_PROMPT_KEYS)
     assert SUBMITTED_SCORE_FLOORS == {
         "internal_positive": 50,
-        "external_positive": 70,
+        "external_positive": 75,
         "external_negative": 60,
         "internal_negative": 60,
     }

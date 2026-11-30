@@ -18,7 +18,7 @@ from src.domain.prompt_edit import (
     FIX_STATE_FLUCTUATION,
     FIX_STATE_UNCHANGED,
     NOISE_BAND,
-    SUBMITTED_SCORE_FLOORS,
+    DEFAULT_SUBMITTED_SCORE_FLOORS,
     OptimizationCase,
     PromptEdit,
     PromptEditError,
@@ -31,6 +31,7 @@ from src.domain.prompt_edit import (
     moved_at_least,
     resolve_case_state,
     submitted_score_floor,
+    submitted_score_floor_env_name,
 )
 
 
@@ -189,13 +190,35 @@ def test_feedback_criterion_uses_margin_and_clamps_to_score_range() -> None:
 
 
 def test_submitted_score_floors_cover_all_scoring_prompts() -> None:
-    assert set(SUBMITTED_SCORE_FLOORS) == set(SCORING_PROMPT_KEYS)
-    assert SUBMITTED_SCORE_FLOORS == {
-        "internal_positive": 50,
-        "external_positive": 75,
-        "external_negative": 60,
-        "internal_negative": 60,
-    }
+    assert set(DEFAULT_SUBMITTED_SCORE_FLOORS) == set(SCORING_PROMPT_KEYS)
+    assert all(0 <= value <= 100 for value in DEFAULT_SUBMITTED_SCORE_FLOORS.values())
+
+
+@pytest.mark.parametrize("prompt_key", sorted(SCORING_PROMPT_KEYS))
+def test_submitted_score_floor_defaults_when_env_unset_or_blank(
+    monkeypatch, prompt_key
+) -> None:
+    env_name = submitted_score_floor_env_name(prompt_key)
+    monkeypatch.delenv(env_name, raising=False)
+    assert submitted_score_floor(prompt_key) == DEFAULT_SUBMITTED_SCORE_FLOORS[prompt_key]
+    monkeypatch.setenv(env_name, "  ")
+    assert submitted_score_floor(prompt_key) == DEFAULT_SUBMITTED_SCORE_FLOORS[prompt_key]
+
+
+def test_submitted_score_floor_env_overrides_default(monkeypatch) -> None:
+    assert (
+        submitted_score_floor_env_name("external_positive")
+        == "PROMPT_OPTIMIZER_SUBMITTED_FLOOR_EXTERNAL_POSITIVE"
+    )
+    monkeypatch.setenv("PROMPT_OPTIMIZER_SUBMITTED_FLOOR_EXTERNAL_POSITIVE", "65")
+    assert submitted_score_floor("external_positive") == 65
+
+
+@pytest.mark.parametrize("raw", ["abc", "-1", "101", "nan"])
+def test_submitted_score_floor_rejects_invalid_env(monkeypatch, raw) -> None:
+    monkeypatch.setenv("PROMPT_OPTIMIZER_SUBMITTED_FLOOR_EXTERNAL_POSITIVE", raw)
+    with pytest.raises(ValueError, match="PROMPT_OPTIMIZER_SUBMITTED_FLOOR_EXTERNAL_POSITIVE"):
+        submitted_score_floor("external_positive")
 
 
 def test_submitted_score_floor_rejects_prompt_key_without_mapping() -> None:

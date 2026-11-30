@@ -15,8 +15,8 @@ from src.adapters.llm_prompt_optimizer import (
     PromptOptimizerDecision,
     PromptOptimizerResponseError,
 )
-from src.domain.prompt import PromptTemplate
-from src.domain.prompt_edit import PromptEdit
+from src.domain.prompt import SCORING_PROMPT_KEYS, PromptTemplate
+from src.domain.prompt_edit import PromptEdit, submitted_score_floor
 from src.workers import prompt_optimizer as worker
 
 NOW = datetime(2026, 10, 30, 0, 0, tzinfo=timezone.utc)
@@ -860,12 +860,7 @@ def test_one_prompt_error_does_not_block_the_next_prompt(monkeypatch) -> None:
 
 @pytest.mark.parametrize(
     ("prompt_key", "floor"),
-    [
-        ("internal_positive", 50),
-        ("external_positive", 75),
-        ("external_negative", 60),
-        ("internal_negative", 60),
-    ],
+    [(key, submitted_score_floor(key)) for key in sorted(SCORING_PROMPT_KEYS)],
 )
 def test_submission_threshold_follows_prompt_key(monkeypatch, prompt_key, floor) -> None:
     _patch_prompt(monkeypatch)
@@ -892,12 +887,7 @@ def test_submission_threshold_follows_prompt_key(monkeypatch, prompt_key, floor)
 
 @pytest.mark.parametrize(
     ("prompt_key", "floor"),
-    [
-        ("internal_positive", 50),
-        ("external_positive", 75),
-        ("external_negative", 60),
-        ("internal_negative", 60),
-    ],
+    [(key, submitted_score_floor(key)) for key in sorted(SCORING_PROMPT_KEYS)],
 )
 def test_collected_submission_cases_use_prompt_key_floor(prompt_key, floor) -> None:
     optimization = _FakeOptimization(
@@ -927,24 +917,28 @@ def test_collected_feedback_cases_ignore_submitted_floor() -> None:
     )
 
     thresholds = {case.origin: case.threshold for case in cases}
-    # 标注分 ±10 不变（46 + 10 = 56），报送存档取该提示词的 50。
-    assert thresholds == {"feedback": 56, "submission": 50}
+    # 标注分 ±10 不变（46 + 10 = 56），报送存档取该提示词的达标线。
+    assert thresholds == {
+        "feedback": 56,
+        "submission": submitted_score_floor("internal_positive"),
+    }
 
 
 @pytest.mark.parametrize(
-    ("prompt_key", "stored_score", "will_finish"),
+    ("prompt_key", "offset", "will_finish"),
     [
-        ("internal_positive", 55, True),
-        ("external_positive", 65, False),
+        ("internal_positive", 5, True),
+        ("external_positive", -10, False),
     ],
 )
 def test_precheck_takes_floor_from_prompt_key(
     monkeypatch,
     prompt_key: str,
-    stored_score: float,
+    offset: float,
     will_finish: bool,
 ) -> None:
     _patch_prompt(monkeypatch)
+    stored_score = submitted_score_floor(prompt_key) + offset
     optimization = _FakeOptimization(
         submissions=[_submission_row("s1", stored_score=stored_score)],
     )
@@ -969,17 +963,18 @@ def test_precheck_takes_floor_from_prompt_key(
 
 def test_internal_positive_submission_floor_decides_r_and_t(monkeypatch) -> None:
     _patch_prompt(monkeypatch)
+    floor = int(submitted_score_floor("internal_positive"))
 
-    # 回放 52 分达到该提示词的 50 分线 → 进参照集 R。
+    # 回放 floor+2 分达到该提示词的达标线 → 进参照集 R。
     optimization = _FakeOptimization(
-        submissions=[_submission_row("s-pass", stored_score=48)],
+        submissions=[_submission_row("s-pass", stored_score=floor - 2)],
     )
     adapter = _Adapter({"s-pass": _article_row("s-pass")}, optimization)
 
     passed = worker.run(
         ["internal_positive"],
         adapter=adapter,
-        replay=lambda row, key, content: 52,
+        replay=lambda row, key, content: floor + 2,
         optimizer=lambda *args: _no_change_optimizer(),
         now=NOW,
     )
@@ -989,19 +984,19 @@ def test_internal_positive_submission_floor_decides_r_and_t(monkeypatch) -> None
     assert item["r_count"] == 1
     assert item["t_count"] == 0
     case = optimization.runs[0]["cases"][0]
-    assert case["threshold"] == 50
+    assert case["threshold"] == floor
     assert case["bucket"] == "R"
 
-    # 回放 48 分不达标：过一次确认回放后进入待修正集 T。
+    # 回放 floor-2 分不达标：过一次确认回放后进入待修正集 T。
     optimization = _FakeOptimization(
-        submissions=[_submission_row("s-fail", stored_score=48)],
+        submissions=[_submission_row("s-fail", stored_score=floor - 2)],
     )
     adapter = _Adapter({"s-fail": _article_row("s-fail")}, optimization)
 
     failed = worker.run(
         ["internal_positive"],
         adapter=adapter,
-        replay=lambda row, key, content: 48,
+        replay=lambda row, key, content: floor - 2,
         optimizer=lambda *args: _no_change_optimizer(),
         now=NOW,
     )
@@ -1010,10 +1005,10 @@ def test_internal_positive_submission_floor_decides_r_and_t(monkeypatch) -> None
     assert item["outcome"] == "model_declined"
     assert item["t_count"] == 1
     case = optimization.runs[0]["cases"][0]
-    assert case["threshold"] == 50
+    assert case["threshold"] == floor
     assert case["bucket"] == "T"
-    assert case["current_score"] == 48
-    assert case["current_confirm_score"] == 48
+    assert case["current_score"] == floor - 2
+    assert case["current_confirm_score"] == floor - 2
 
 
 def test_file_fallback_window_is_thirty_days(monkeypatch) -> None:
@@ -1486,9 +1481,10 @@ def test_candidate_confirm_unparseable_fails_attempt_then_recovers(monkeypatch) 
 def test_oct31_night_scenario_under_new_rules(monkeypatch) -> None:
     """复现 2026-10-31 internal_positive 场景：波动案例不进 T，降 3–4 分不算改坏。
 
-    参照案例的分数按 external_positive 的 75 分达标线平移；首版实测共用 60 分线。
+    参照案例的分数按 external_positive 的达标线 F 平移（原场景 F=70）；首版实测共用 60 分线。
     """
     _patch_prompt(monkeypatch)
+    floor = int(submitted_score_floor("external_positive"))
     feedback = [
         _feedback_row("shuzhi"),    # 数智育人：运行时 58，测量重打能过线
         _feedback_row("wenhua"),    # 首都高校环境文化季：同上
@@ -1496,7 +1492,7 @@ def test_oct31_night_scenario_under_new_rules(monkeypatch) -> None:
         _feedback_row("t-hard"),
     ]
     submissions = [
-        _submission_row(f"r{index}", stored_score=77) for index in range(7)
+        _submission_row(f"r{index}", stored_score=floor + 2) for index in range(7)
     ]
     optimization = _FakeOptimization(feedback=feedback, submissions=submissions)
     rows = {
@@ -1512,15 +1508,15 @@ def test_oct31_night_scenario_under_new_rules(monkeypatch) -> None:
         "t-real": {"cur": [55, 55], "cand": [66, 66]},
         # t-hard 两次 50/52 → 起点 52，候选 58 仍不达标 → 未变化。
         "t-hard": {"cur": [50, 52], "cand": [58, 58]},
-        # 参照：旧分 76–78，候选只降 3–4 分的三条（原 10-31 被判改坏的其中三条）。
-        "r0": {"cur": [76], "cand": [73, 73]},
-        "r1": {"cur": [77], "cand": [73, 73]},
-        "r2": {"cur": [78], "cand": [74, 74]},
-        # 真实改坏：降 11 分且跌破 75 分线，两次确认都成立。
-        "r3": {"cur": [76], "cand": [65, 65]},
-        "r4": {"cur": [80], "cand": [85, 85]},
-        "r5": {"cur": [81], "cand": [85, 85]},
-        "r6": {"cur": [82], "cand": [85, 85]},
+        # 参照：旧分 F+1～F+3，候选只降 3–4 分的三条（原 10-31 被判改坏的其中三条）。
+        "r0": {"cur": [floor + 1], "cand": [floor - 2, floor - 2]},
+        "r1": {"cur": [floor + 2], "cand": [floor - 2, floor - 2]},
+        "r2": {"cur": [floor + 3], "cand": [floor - 1, floor - 1]},
+        # 真实改坏：降 11 分且跌破达标线，两次确认都成立。
+        "r3": {"cur": [floor + 1], "cand": [floor - 10, floor - 10]},
+        "r4": {"cur": [floor + 5], "cand": [floor + 10, floor + 10]},
+        "r5": {"cur": [floor + 6], "cand": [floor + 10, floor + 10]},
+        "r6": {"cur": [floor + 7], "cand": [floor + 10, floor + 10]},
     }
 
     result = worker.run(

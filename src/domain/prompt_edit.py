@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import os
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Mapping, Optional, Sequence
@@ -15,13 +16,15 @@ OPTIMIZATION_MAX_ATTEMPTS = 2
 FEEDBACK_SCORE_MARGIN = 10.0
 # 报送存档案例的达标线（回放分 ≥ 该值），按提示词的档位边界分别设置。
 # 2026-11-01 用户拍板：对齐各提示词档位边界；依据是生产库近 30 天分数段分布统计。
-# 改提示词档位时必须同步检查这里。
-SUBMITTED_SCORE_FLOORS: Mapping[str, float] = {
+# 2026-11-30 用户拍板：达标线可用环境变量覆盖（见 docs/env_reference.md），
+# 这里只是未设置时的默认值；改提示词档位时改环境变量即可，不用改代码。
+DEFAULT_SUBMITTED_SCORE_FLOORS: Mapping[str, float] = {
     "internal_positive": 50.0,  # T3 下沿
     "external_positive": 75.0,  # T1 下沿
-    "external_negative": 60.0,  # T2 下沿（不变）
+    "external_negative": 60.0,  # T2 下沿
     "internal_negative": 60.0,  # 暂无分档，沿用原值
 }
+SUBMITTED_SCORE_FLOOR_ENV_PREFIX = "PROMPT_OPTIMIZER_SUBMITTED_FLOOR_"
 PROMPT_EDIT_MAX_EDITS = 3
 PROMPT_EDIT_MAX_CHANGED_CHARS = 800
 # R（参照集）允许被改坏的条数 = max(1, floor(|R| * 10%))，且必须少于修好计权分。
@@ -50,15 +53,36 @@ FIX_STATE_FLUCTUATION = "fluctuation"
 FIX_STATE_UNCHANGED = "unchanged"
 
 
+def submitted_score_floor_env_name(prompt_key: str) -> str:
+    """该提示词达标线对应的环境变量名，如 PROMPT_OPTIMIZER_SUBMITTED_FLOOR_EXTERNAL_POSITIVE。"""
+
+    return f"{SUBMITTED_SCORE_FLOOR_ENV_PREFIX}{prompt_key.upper()}"
+
+
 def submitted_score_floor(prompt_key: str) -> float:
-    """按提示词取报送存档达标线；缺少该 key 时直接报错，不回退默认值。"""
+    """按提示词取报送存档达标线：环境变量优先，未设置或为空时用默认值。
+
+    缺少该 key 的默认值时直接报错；环境变量不是 0–100 的数字时也直接报错，
+    不静默回退，免得配错了还以为生效。
+    """
 
     try:
-        return SUBMITTED_SCORE_FLOORS[prompt_key]
+        default = DEFAULT_SUBMITTED_SCORE_FLOORS[prompt_key]
     except KeyError:
         raise KeyError(
-            f"提示词 {prompt_key} 没有配置报送存档达标线（SUBMITTED_SCORE_FLOORS）"
+            f"提示词 {prompt_key} 没有配置报送存档达标线（DEFAULT_SUBMITTED_SCORE_FLOORS）"
         ) from None
+    env_name = submitted_score_floor_env_name(prompt_key)
+    raw = (os.getenv(env_name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"环境变量 {env_name}={raw!r} 不是数字") from None
+    if not math.isfinite(value) or not 0 <= value <= 100:
+        raise ValueError(f"环境变量 {env_name}={raw!r} 不在 0–100 之间")
+    return value
 
 
 class PromptEditError(ValueError):
@@ -452,7 +476,8 @@ __all__ = [
     "PromptEditError",
     "R_BROKEN_MIN_ALLOWANCE",
     "R_BROKEN_RATIO",
-    "SUBMITTED_SCORE_FLOORS",
+    "DEFAULT_SUBMITTED_SCORE_FLOORS",
+    "SUBMITTED_SCORE_FLOOR_ENV_PREFIX",
     "apply_prompt_edits",
     "case_broken_probe",
     "case_fixed_probe",
@@ -463,4 +488,5 @@ __all__ = [
     "r_broken_allowance",
     "resolve_case_state",
     "submitted_score_floor",
+    "submitted_score_floor_env_name",
 ]

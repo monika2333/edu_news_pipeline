@@ -203,6 +203,10 @@ CONSOLE_BASIC_PASSWORD=replace-with-a-strong-password
 
 # 受控自动化调用的 Bearer token，不可用于值班班次接口
 CONSOLE_API_TOKEN=replace-with-a-long-random-token
+
+# 控制台窗口日志：默认只显示中文操作日志（谁、何时、做了什么），
+# 设为 raw 时额外恢复 uvicorn 原始网址式访问日志（排查问题用）。仅 run_console.py 启动时生效
+CONSOLE_ACCESS_LOG=
 ```
 
 共享 Basic 认证和 Bearer token 是迁移兼容路径，不代替真实用户账号。生产环境应通过

@@ -43,6 +43,12 @@ def _authentication_headers(*, basic_enabled: bool, token_enabled: bool) -> dict
     return {}
 
 
+def _remember_user(request: Request, user: ConsoleUser) -> ConsoleUser:
+    # 给控制台窗口的操作日志（activity_log.py）用来显示「谁」做的操作
+    request.state.console_user = user
+    return user
+
+
 async def require_console_user(
     request: Request,
     basic_credentials: Optional[HTTPBasicCredentials] = Depends(_basic_security),
@@ -54,7 +60,7 @@ async def require_console_user(
     if raw_session:
         session_user = resolve_session(raw_session)
         if session_user:
-            return session_user
+            return _remember_user(request, session_user)
 
     settings = get_settings()
     basic_user = settings.console_basic_username or ""
@@ -65,10 +71,13 @@ async def require_console_user(
 
     if token_enabled and bearer_credentials:
         if secrets.compare_digest(bearer_credentials.credentials or "", token):
-            return _system_user(
-                "bearer",
-                username="api-token",
-                display_name="API Token",
+            return _remember_user(
+                request,
+                _system_user(
+                    "bearer",
+                    username="api-token",
+                    display_name="API Token",
+                ),
             )
 
     if basic_enabled and basic_credentials:
@@ -81,10 +90,13 @@ async def require_console_user(
             basic_pass,
         )
         if username_matches and password_matches:
-            return _system_user(
-                "basic",
-                username=basic_user,
-                display_name=basic_user,
+            return _remember_user(
+                request,
+                _system_user(
+                    "basic",
+                    username=basic_user,
+                    display_name=basic_user,
+                ),
             )
 
     raise HTTPException(

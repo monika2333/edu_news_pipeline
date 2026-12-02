@@ -25,6 +25,7 @@ from src.console import (
     users_routes,
     web_routes,
 )
+from src.console.activity_log import ActivityLogMiddleware
 from src.console.security import (
     require_admin_workspace_user,
     require_console_user,
@@ -85,6 +86,9 @@ def create_app() -> FastAPI:
     async def refresh_env_files_middleware(request: Request, call_next):
         refresh_environment_if_changed()
         return await call_next(request)
+
+    # 控制台窗口里的中文操作日志（谁在什么时候做了什么），替代 uvicorn 的网址式访问日志
+    app.add_middleware(ActivityLogMiddleware)
 
     @app.get("/favicon.ico", include_in_schema=False)
     async def favicon() -> FileResponse:

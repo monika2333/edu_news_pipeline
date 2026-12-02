@@ -27,7 +27,10 @@ def test_admin_settings_page_serves_admin_only() -> None:
     editor = _build_client("duty_editor")
 
     assert admin.get("/admin/settings").status_code == 200
-    assert editor.get("/admin/settings").status_code == 403
+    # 角色不符的页面请求 303 跳回首页按角色分流（9733e75），不再是 403 白页
+    denied = editor.get("/admin/settings", follow_redirects=False)
+    assert denied.status_code == 303
+    assert denied.headers["location"] == "/"
 
 
 def test_admin_settings_page_structure() -> None:

@@ -4,6 +4,7 @@
 
 | 日期 | 功能 | 合入 | archive |
 |---|---|---|---|---|
+| 2026-12-02 | 不同账号走错入口也能登录：原先值班编辑从 `/manual_filter`（或管理员从 `/duty`）登录后，跳回原页面被 `require_role` 挡成 `{"detail":"Insufficient permissions"}` 白页，看起来像登不上。`app.py` 异常处理器对**页面 GET**的角色不符 403 改为 303 回 `/`，由首页按角色分流（值班→`/duty`，管理员→管理员入口）；只改落点不放宽权限，`/api/` 仍返回 403。改 1 条旧用例（`/admin/users/new` 由 403 改断言跳 `/`）+ 新增 3 条；定向 web_routes/auth 63 passed，另 1 条为本地无 Postgres 的既有失败 | 本次提交 | — |
 | 2026-11-30 | 夜间优化器报送达标线可配置：`SUBMITTED_SCORE_FLOORS` 改为 `DEFAULT_SUBMITTED_SCORE_FLOORS`（默认 50/75/60/60 不变），`submitted_score_floor()` 先读环境变量 `PROMPT_OPTIMIZER_SUBMITTED_FLOOR_<KEY>`，空则用默认，非 0–100 数字直接报错；测试不再写死分数，全部按 `submitted_score_floor()` 换算（含 10-31 场景、R/T 判定、预检）；登记 `docs/env_reference.md`，同步 `data_flow.md`。设环境变量覆盖后定向测试仍 84 passed | 本次提交 | 拍板记入 `decisions.md` |
 | 2026-11-30 | 京外正面提示词档位改为 Tier 1 75-100 / Tier 2 50-74 / Tier 3 0-49（用户拍板，Tier 2 下沿对齐控制台阈值 `EXTERNAL_FILTER_POSITIVE_THRESHOLD=50`），夜间优化器 `SUBMITTED_SCORE_FLOORS["external_positive"]` 同步 70→75；同步 `docs/data_flow.md` 与相关测试（10-31 场景用例的参照案例分数整体 +5 平移，语义不变）。定向测试 prompt_edit/prompt_optimizer_worker 75 passed；相关文件里 14 条 `test_article_attribution_search` 失败为本地无 Postgres 的既有失败，改动前后一致 | 本次提交 | — |
 | 2026-11-29 | 审阅页排序模式恢复「搜索本页」：去掉 `.search-group` 的 `sort-incompatible`（全选/查重仍隐藏）；`filterReviewItems` 本就按 `.article-card` 过滤、排序卡片带 `data-search-text`，且 `renderReviewView` 每次重渲染都重放过滤，所以进出排序模式/自动排序后过滤条件保留，JS 零改动。手机端排序工具条吸顶仍两行：「退出排序 / 自动排序」+「搜索本页 / 预览」。新增 jsdom RS6，变异（加回类）被 RS6 与路由契约测试 KILLED | 本次提交 | — |

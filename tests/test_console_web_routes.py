@@ -393,7 +393,34 @@ def test_admin_create_user_page_reuses_account_form_layout() -> None:
 
 
 def test_duty_editor_cannot_open_admin_create_user_page() -> None:
-    response = _build_editor_client().get("/admin/users/new")
+    response = _build_editor_client().get("/admin/users/new", follow_redirects=False)
+
+    # 角色不对的页面请求送回首页按角色分流，不渲染管理员页面
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
+
+
+def test_duty_editor_opening_admin_entry_lands_on_duty_workspace() -> None:
+    client = _build_editor_client()
+
+    response = client.get("/manual_filter", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
+
+    final = client.get("/manual_filter")
+    assert final.status_code == 200
+    assert final.url.path == "/duty"
+
+
+def test_admin_opening_duty_entry_lands_on_admin_workspace() -> None:
+    response = _build_client().get("/duty", follow_redirects=False)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
+
+
+def test_role_mismatch_on_api_still_returns_403() -> None:
+    response = _build_editor_client().get("/api/admin/users")
 
     assert response.status_code == 403
 

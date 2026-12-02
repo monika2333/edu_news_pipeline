@@ -63,6 +63,17 @@ def create_app() -> FastAPI:
                 url=f"/login?next={quote(next_path, safe='/')}",
                 status_code=status.HTTP_303_SEE_OTHER,
             )
+        # 已登录但角色不对（如值班编辑打开 /manual_filter、管理员打开 /duty）：
+        # 页面请求不给 403 白页，而是送回 "/"，由它按角色分流到各自的工作区。
+        # 只放宽「落到哪个页面」，不放宽权限；/api/ 仍照常返回 403。
+        if (
+            exc.status_code == status.HTTP_403_FORBIDDEN
+            and exc.detail == "Insufficient permissions"
+            and request.method in ("GET", "HEAD")
+            and not request.url.path.startswith("/api/")
+            and request.url.path != "/"
+        ):
+            return RedirectResponse(url="/", status_code=status.HTTP_303_SEE_OTHER)
         return await http_exception_handler(request, exc)
 
     # env 文件改过就自动重读（改 .env.local 免重启生效的统一入口）：

@@ -47,6 +47,8 @@
 
 ## 爬虫站点知识（adapters）
 
+- **xjb（新京报电子报 epaper.bjnews.com.cn，2026-12-03 实测）**：版面页/正文页的版面目录、本版导读、上一版下一版全部由 `static/js/outline.js` 在浏览器渲染，HTML 里是空容器——**不要去解析版面页 HTML**，真数据是每期一个 `html/YYYY/YYYYMMDD/data.json`（版面数组，`onePageArticleList` 带标题/引题/`articleHref`，`articleContent` 只有 120 字摘要）；往期索引在 `period/yearMonthDay.json`。首页 `/` 是 meta refresh 跳当天头版，新一期约前一天 23:30 上线。**不存在的刊期返回 301 到首页而不是 404**（requests 默认跟随会拿到首页 200，所以要 `allow_redirects=False`）。头版有一类「导读提示条」正文只有 `A04·北京`，与内页重复，要跳过。`span.author` 恒为空，记者署名写在正文段落里。云端会话需要在环境 Allowed domains 放行 `epaper.bjnews.com.cn`、`epfile.bjnews.com.cn` 才能实测。
+
 通用：
 - `src/adapters/http_common.py` 共享 `build_session`/`decode_response`/`html_to_markdown`（统一剥图版）/`strip_site_suffix`；黄金快照 `tests/adapters/test_http_common_golden.py` 锁行为。合法例外已写进 `src/adapters/AGENTS.md`。
 - **剥图是用户拍板的决策**：流水线纯文字，图片一律剥离；xinhua 图说文字保留（在 alt/正文中）。

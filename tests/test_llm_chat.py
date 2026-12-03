@@ -335,6 +335,8 @@ def test_post_chat_completion_stops_retries_when_backoff_uses_budget(
         return _StreamingResponse(503, [b"service unavailable"])
 
     monkeypatch.setattr(llm_chat.requests, "post", fake_post)
+    # random()→1 关掉抖动，保持 0.03/0.06 的确定性退避节奏
+    monkeypatch.setattr(llm_chat.random, "random", lambda: 1.0)
 
     started_at = time.monotonic()
     with pytest.raises(LLMWallClockTimeout):
@@ -672,9 +674,11 @@ def test_post_chat_completion_retries_429(
     assert exc_info.value.retryable is True
 
 
-def test_post_chat_completion_quota_error_wins_over_retries(
+def test_post_chat_completion_quota_429_retries_before_quota_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """真欠费（GLM 的 429 + 余额不足）重试用完后仍判额度，只是晚几秒。"""
+
     calls: list[dict] = []
     body = json.dumps({"error": {"message": "余额不足，请充值"}}, ensure_ascii=False)
     monkeypatch.setattr(
@@ -687,6 +691,98 @@ def test_post_chat_completion_quota_error_wins_over_retries(
         "get_settings",
         lambda: SimpleNamespace(llm_quota_alert_enabled=False),
     )
+
+    with pytest.raises(LLMQuotaError) as exc_info:
+        post_chat_completion(
+            "https://llm.example.test/chat/completions",
+            payload={"model": "model-a"},
+            headers={},
+            timeout=1,
+            budget=10,
+            retries=3,
+            retryable_statuses={429},
+            operation="score",
+            model="model-a",
+            backoff_initial=0.0,
+            allowed_hosts={"llm.example.test"},
+        )
+
+    assert len(calls) == 3
+    assert exc_info.value.status_code == 429
+
+
+_TOKEN_PLAN_429 = json.dumps(
+    {
+        "error": {
+            "message": "Your token-plan quota has been exhausted.",
+            "type": "insufficient_quota",
+            "code": "insufficient_quota",
+        }
+    }
+)
+
+
+def _sequence_post(responses: list[_StreamingResponse], calls: list[dict]):
+    def fake_post(*args, **kwargs):
+        calls.append(kwargs)
+        return responses[len(calls) - 1]
+
+    return fake_post
+
+
+def _ok_response() -> _StreamingResponse:
+    return _StreamingResponse(
+        200, [json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode()]
+    )
+
+
+def test_post_chat_completion_token_plan_429_recovers_without_alert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """万博网关把短窗口限流写成 insufficient_quota：重试成功就不告警。"""
+
+    calls: list[dict] = []
+    alerts: list[object] = []
+    monkeypatch.setattr(
+        llm_chat.requests,
+        "post",
+        _sequence_post(
+            [_StreamingResponse(429, [_TOKEN_PLAN_429.encode()]), _ok_response()],
+            calls,
+        ),
+    )
+    monkeypatch.setattr(llm_chat, "_maybe_send_quota_alert", alerts.append)
+
+    data = post_chat_completion(
+        "https://llm.example.test/chat/completions",
+        payload={"model": "model-a"},
+        headers={},
+        timeout=1,
+        budget=10,
+        retries=4,
+        retryable_statuses={429},
+        operation="score",
+        model="model-a",
+        backoff_initial=0.0,
+        allowed_hosts={"llm.example.test"},
+    )
+
+    assert data["choices"][0]["message"]["content"] == "ok"
+    assert len(calls) == 2
+    assert alerts == []
+
+
+def test_post_chat_completion_token_plan_429_alerts_once_after_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict] = []
+    alerts: list[LLMQuotaError] = []
+    monkeypatch.setattr(
+        llm_chat.requests,
+        "post",
+        _fake_status_post(429, _TOKEN_PLAN_429, calls),
+    )
+    monkeypatch.setattr(llm_chat, "_maybe_send_quota_alert", alerts.append)
 
     with pytest.raises(LLMQuotaError):
         post_chat_completion(
@@ -703,7 +799,186 @@ def test_post_chat_completion_quota_error_wins_over_retries(
             allowed_hosts={"llm.example.test"},
         )
 
+    assert len(calls) == 3
+    assert len(alerts) == 1
+
+
+def test_post_chat_completion_quota_429_without_429_retry_raises_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        llm_chat.requests,
+        "post",
+        _fake_status_post(429, _TOKEN_PLAN_429, calls),
+    )
+    monkeypatch.setattr(llm_chat, "_maybe_send_quota_alert", lambda _e: None)
+
+    with pytest.raises(LLMQuotaError):
+        post_chat_completion(
+            "https://llm.example.test/chat/completions",
+            payload={"model": "model-a"},
+            headers={},
+            timeout=1,
+            budget=10,
+            retries=3,
+            retryable_statuses={500},
+            operation="score",
+            model="model-a",
+            backoff_initial=0.0,
+            allowed_hosts={"llm.example.test"},
+        )
+
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("status_code", [400, 401, 402, 403])
+def test_post_chat_completion_hard_billing_errors_never_retry(
+    monkeypatch: pytest.MonkeyPatch, status_code: int
+) -> None:
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        llm_chat.requests,
+        "post",
+        _fake_status_post(status_code, "insufficient credits", calls),
+    )
+    monkeypatch.setattr(llm_chat, "_maybe_send_quota_alert", lambda _e: None)
+
+    with pytest.raises(LLMQuotaError):
+        post_chat_completion(
+            "https://llm.example.test/chat/completions",
+            payload={"model": "model-a"},
+            headers={},
+            timeout=1,
+            budget=10,
+            retries=3,
+            retryable_statuses={429, 500},
+            operation="score",
+            model="model-a",
+            backoff_initial=0.0,
+            allowed_hosts={"llm.example.test"},
+        )
+
+    assert len(calls) == 1
+
+
+def test_post_chat_completion_quota_429_out_of_budget_is_quota_not_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """预算等不到下一次重试时，额度文案的 429 仍按额度收尾。"""
+
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        llm_chat.requests,
+        "post",
+        _fake_status_post(429, _TOKEN_PLAN_429, calls),
+    )
+    monkeypatch.setattr(llm_chat, "_maybe_send_quota_alert", lambda _e: None)
+
+    with pytest.raises(LLMQuotaError):
+        post_chat_completion(
+            "https://llm.example.test/chat/completions",
+            payload={"model": "model-a"},
+            headers={},
+            timeout=1,
+            budget=0.5,
+            retries=4,
+            retryable_statuses={429},
+            operation="score",
+            model="model-a",
+            backoff_initial=5.0,
+            allowed_hosts={"llm.example.test"},
+        )
+
+    assert len(calls) == 1
+
+
+def test_post_chat_completion_honours_retry_after(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict] = []
+    sleeps: list[float] = []
+    monkeypatch.setattr(
+        llm_chat.requests,
+        "post",
+        _sequence_post(
+            [
+                _StreamingResponse(
+                    429, [b"rate limit exceeded"], headers={"Retry-After": "3"}
+                ),
+                _ok_response(),
+            ],
+            calls,
+        ),
+    )
+    monkeypatch.setattr(llm_chat.time, "sleep", sleeps.append)
+
+    post_chat_completion(
+        "https://llm.example.test/chat/completions",
+        payload={"model": "model-a"},
+        headers={},
+        timeout=1,
+        budget=30,
+        retries=3,
+        retryable_statuses={429},
+        operation="score",
+        model="model-a",
+        backoff_initial=1.0,
+        allowed_hosts={"llm.example.test"},
+    )
+
+    assert sleeps == [3.0]
+
+
+def test_post_chat_completion_jitters_backoff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict] = []
+    sleeps: list[float] = []
+    monkeypatch.setattr(
+        llm_chat.requests,
+        "post",
+        _fake_status_post(429, "rate limit exceeded", calls),
+    )
+    monkeypatch.setattr(llm_chat.time, "sleep", sleeps.append)
+    monkeypatch.setattr(llm_chat.random, "random", lambda: 0.0)
+
+    with pytest.raises(LLMRequestError):
+        post_chat_completion(
+            "https://llm.example.test/chat/completions",
+            payload={"model": "model-a"},
+            headers={},
+            timeout=1,
+            budget=30,
+            retries=3,
+            retryable_statuses={429},
+            operation="score",
+            model="model-a",
+            backoff_initial=2.0,
+            allowed_hosts={"llm.example.test"},
+        )
+
+    # random()=0 → 每次等 backoff 的一半：2→1，4→2
+    assert sleeps == [1.0, 2.0]
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, None),
+        ("", None),
+        ("abc", None),
+        ("nan", None),
+        ("2", 2.0),
+        ("1.5", 1.5),
+        ("-4", 0.0),
+        ("3600", 60.0),
+        ("Wed, 21 Oct 2015 07:28:00 GMT", 0.0),
+    ],
+)
+def test_parse_retry_after(value, expected) -> None:
+    headers = {} if value is None else {"Retry-After": value}
+    assert llm_chat._parse_retry_after(headers) == expected
 
 
 def test_llm_quota_error_survives_context_manager_traceback_assignment() -> None:

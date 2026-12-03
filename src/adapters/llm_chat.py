@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import datetime
+import email.utils
 import json
+import random
 import re
 import threading
 import time
@@ -245,6 +248,14 @@ def post_chat_completion(
     Passing ``retry_non_retryable_statuses=True`` restores the legacy
     retry-everything behaviour and should be treated as an explicit,
     documented exception.
+
+    Quota/billing wording on a non-retryable status (400/401/402/403) raises
+    :class:`LLMQuotaError` at once. On a retryable status (429) it is first
+    treated as rate limiting and retried; only when the last attempt (or the
+    remaining budget) is used up and the body still reads like quota does it
+    raise :class:`LLMQuotaError` and send the alert. Backoff is jittered to
+    ``[backoff/2, backoff]`` and a ``Retry-After`` header (capped at 60s)
+    raises the wait to at least that value.
     """
 
     ensure_url_host_allowed(url, allowed_hosts=allowed_hosts)
@@ -252,8 +263,20 @@ def post_chat_completion(
     attempts = max(1, retries)
     backoff = max(0.0, backoff_initial)
     last_error: Optional[Exception] = None
+    pending_quota: Optional[tuple[int, str]] = None
+
+    def _raise_pending_quota() -> None:
+        if pending_quota is not None:
+            raise_for_llm_quota_error(
+                status_code=pending_quota[0],
+                response_text=pending_quota[1],
+                operation=operation,
+                model=model,
+                endpoint_label=endpoint_label,
+            )
 
     for attempt in range(1, attempts + 1):
+        retry_after: Optional[float] = None
         request_timeout = _remaining_request_timeout(
             deadline=resolved_deadline,
             timeout=timeout,
@@ -265,6 +288,7 @@ def post_chat_completion(
 
         response: Optional[requests.Response] = None
         status_failure = False
+        pending_quota = None
         try:
             response = requests.post(
                 url,
@@ -306,13 +330,26 @@ def post_chat_completion(
                 operation=operation,
                 budget=budget,
             )
-            raise_for_llm_quota_error(
-                status_code=response.status_code,
-                response_text=response_text,
-                operation=operation,
-                model=model,
-                endpoint_label=endpoint_label,
+            status_retryable = is_retryable_llm_status(
+                response.status_code
+            ) and response.status_code in retryable_statuses
+            quota_like = is_llm_quota_response(response.status_code, response_text)
+            if quota_like and not (status_retryable and attempt < attempts):
+                # 硬性计费错误（400/401/402/403）立刻判额度；429 只有在
+                # 重试用完仍是额度文案时才判额度并告警。
+                raise_for_llm_quota_error(
+                    status_code=response.status_code,
+                    response_text=response_text,
+                    operation=operation,
+                    model=model,
+                    endpoint_label=endpoint_label,
+                )
+            # 带额度文案的 429 先当限流退避重试：部分网关（如万博）把
+            # 短窗口 token 限流写成 "token-plan quota has been exhausted"。
+            pending_quota = (
+                (response.status_code, response_text) if quota_like else None
             )
+            retry_after = _parse_retry_after(getattr(response, "headers", None))
             if http_error_factory is not None:
                 http_error = http_error_factory(
                     response.status_code, response_text
@@ -325,9 +362,6 @@ def post_chat_completion(
                     model=model,
                     endpoint_label=endpoint_label,
                 )
-            status_retryable = is_retryable_llm_status(
-                response.status_code
-            ) and response.status_code in retryable_statuses
             if not status_retryable and not retry_non_retryable_statuses:
                 raise _StopRetry(http_error)
             last_error = http_error
@@ -353,10 +387,17 @@ def post_chat_completion(
         if attempt >= attempts:
             break
 
+        wait = _jittered(backoff)
+        if retry_after is not None:
+            wait = max(wait, retry_after)
         remaining = resolved_deadline - time.monotonic()
+        if remaining <= wait:
+            # 剩余预算等不到下一次请求：额度文案的 429 按额度收尾，
+            # 不要被包装成超时（真欠费时仍要告警）。
+            _raise_pending_quota()
         if remaining <= 0:
             raise LLMWallClockTimeout(operation=operation, budget=budget)
-        time.sleep(min(backoff, remaining))
+        time.sleep(min(wait, remaining))
         _raise_if_deadline_exceeded(
             deadline=resolved_deadline,
             operation=operation,
@@ -366,6 +407,57 @@ def post_chat_completion(
             backoff = min(backoff * backoff_multiplier, backoff_max)
 
     raise last_error or RuntimeError(f"LLM call failed during {operation}")
+
+
+_RETRY_AFTER_MAX_SECONDS = 60.0
+
+
+def _jittered(backoff: float) -> float:
+    """Spread retries over [backoff/2, backoff] so a burst of 429s does not
+    come back in lockstep and hit the same rate-limit window again."""
+
+    if backoff <= 0:
+        return 0.0
+    return backoff * (0.5 + random.random() * 0.5)
+
+
+def _parse_retry_after(headers: Optional[Mapping[str, str]]) -> Optional[float]:
+    """Read ``Retry-After`` as seconds (delta-seconds or HTTP-date).
+
+    Missing, empty or malformed values return None; the value is capped so a
+    hostile or broken header cannot stall a worker. The wall-clock deadline
+    still bounds the actual sleep.
+    """
+
+    if not headers:
+        return None
+    try:
+        raw = headers.get("Retry-After")
+    except Exception:
+        return None
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    seconds: Optional[float]
+    try:
+        seconds = float(text)
+    except ValueError:
+        try:
+            parsed = email.utils.parsedate_to_datetime(text)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if parsed is None:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+        seconds = (
+            parsed - datetime.datetime.now(datetime.timezone.utc)
+        ).total_seconds()
+    if seconds != seconds:  # NaN
+        return None
+    return min(max(0.0, seconds), _RETRY_AFTER_MAX_SECONDS)
 
 
 def _remaining_request_timeout(

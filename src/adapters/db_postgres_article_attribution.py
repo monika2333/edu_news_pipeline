@@ -134,39 +134,169 @@ def search_article_attributions(
             -- Fetch one sentinel row so callers can expose has_more without an exact total.
             LIMIT %s
         ),
+        -- 人工复核只看「首次操作」：每个决定行（管理员各自一行 / 值班按班次一行）
+        -- 从待处理第一次变成采纳/备选/放弃时的那次决定，之后的改动一律不看。
+        -- 决定表只存当前状态，首次操作从 review_events 审计日志里还原：
+        --   值班：shift_review.decide（批量，before/after 按下标对齐，before 可为
+        --         null = 当时还没有行）与 shift_review.update（单条）；
+        --   管理员：manual_review.decide 与 duty_summary.import（值班结果导入），
+        --         before/after 按 article_id 对齐，owner = 操作人。
+        -- 决定必然晚于文章入库，事件扫描下限取本页文章最早的入库时间。
+        event_window AS (
+            SELECT COALESCE(MIN(ingested_at), 'infinity'::timestamptz) AS since
+            FROM page_hits
+        ),
+        review_transitions AS (
+            SELECT
+                'duty'::text AS workspace,
+                e.target_id AS scope_id,
+                a.value ->> 'article_id' AS article_id,
+                e.before_data -> 'items' -> (a.ord::int - 1) ->> 'decision'
+                    AS before_decision,
+                a.value ->> 'decision' AS after_decision,
+                e.actor_user_id,
+                e.created_at,
+                e.id AS event_id
+            FROM review_events e
+            CROSS JOIN event_window w
+            CROSS JOIN LATERAL JSONB_ARRAY_ELEMENTS(
+                CASE WHEN JSONB_TYPEOF(e.after_data -> 'items') = 'array'
+                     THEN e.after_data -> 'items' ELSE '[]'::jsonb END
+            ) WITH ORDINALITY AS a(value, ord)
+            WHERE e.target_type = 'shift_review_batch'
+              AND e.action = 'shift_review.decide'
+              AND e.created_at >= w.since
+
+            UNION ALL
+
+            SELECT
+                'duty'::text,
+                e.after_data ->> 'shift_id',
+                e.after_data ->> 'article_id',
+                e.before_data ->> 'decision',
+                e.after_data ->> 'decision',
+                e.actor_user_id,
+                e.created_at,
+                e.id
+            FROM review_events e
+            CROSS JOIN event_window w
+            WHERE e.target_type = 'shift_review'
+              AND e.action = 'shift_review.update'
+              AND e.created_at >= w.since
+
+            UNION ALL
+
+            SELECT
+                'admin'::text,
+                e.actor_user_id::text,
+                a.value ->> 'article_id',
+                (
+                    SELECT b.value ->> 'status'
+                    FROM JSONB_ARRAY_ELEMENTS(
+                        CASE WHEN JSONB_TYPEOF(e.before_data -> a.list_key) = 'array'
+                             THEN e.before_data -> a.list_key ELSE '[]'::jsonb END
+                    ) AS b(value)
+                    WHERE b.value ->> 'article_id' = a.value ->> 'article_id'
+                    LIMIT 1
+                ),
+                a.value ->> 'status',
+                e.actor_user_id,
+                e.created_at,
+                e.id
+            FROM review_events e
+            CROSS JOIN event_window w
+            CROSS JOIN LATERAL (
+                SELECT
+                    CASE WHEN e.action = 'duty_summary.import'
+                         THEN 'manual_reviews' ELSE 'items' END AS list_key
+            ) k
+            CROSS JOIN LATERAL (
+                SELECT x.value, k.list_key
+                FROM JSONB_ARRAY_ELEMENTS(
+                    CASE WHEN JSONB_TYPEOF(e.after_data -> k.list_key) = 'array'
+                         THEN e.after_data -> k.list_key ELSE '[]'::jsonb END
+                ) AS x(value)
+            ) a
+            WHERE (
+                    (e.target_type = 'manual_review_batch'
+                     AND e.action = 'manual_review.decide')
+                 OR (e.target_type = 'duty_shift'
+                     AND e.action = 'duty_summary.import')
+              )
+              AND e.created_at >= w.since
+        ),
+        first_decisions AS (
+            SELECT DISTINCT ON (t.workspace, t.scope_id, t.article_id)
+                t.workspace,
+                t.scope_id,
+                t.article_id,
+                t.after_decision AS decision,
+                t.actor_user_id,
+                t.created_at AS decided_at
+            FROM review_transitions t
+            JOIN page_hits ph ON ph.canonical_article_id = t.article_id
+            WHERE COALESCE(t.before_decision, 'pending') = 'pending'
+              AND t.after_decision IN ('selected', 'backup', 'discarded', 'exported')
+            ORDER BY t.workspace, t.scope_id, t.article_id, t.created_at, t.event_id
+        ),
+        -- 审计里找不到首次操作的行（值班/管理员的批量放弃只记条数，不记逐条；
+        -- 或审计日志之前的老数据）退回当前状态：批量放弃只作用于待处理，
+        -- 所以这类行的当前状态通常就是它的首次操作。
         decision_rows AS (
             SELECT
                 mr.article_id,
                 'admin'::text AS workspace,
-                COALESCE(u.display_name, mr.decided_by) AS actor,
-                mr.decided_at,
-                mr.status AS decision
+                CASE WHEN fd.article_id IS NOT NULL
+                     THEN COALESCE(fu.display_name, mr.decided_by)
+                     ELSE COALESCE(u.display_name, mr.decided_by)
+                END AS actor,
+                COALESCE(fd.decided_at, mr.decided_at) AS decided_at,
+                COALESCE(fd.decision, mr.status) AS decision,
+                mr.status AS current_decision
             FROM manual_reviews mr
             JOIN page_hits ph ON ph.canonical_article_id = mr.article_id
             LEFT JOIN console_users u ON u.id = mr.decided_by_user_id
+            LEFT JOIN first_decisions fd
+              ON fd.workspace = 'admin'
+             AND fd.scope_id = mr.owner_user_id::text
+             AND fd.article_id = mr.article_id
+            LEFT JOIN console_users fu ON fu.id = fd.actor_user_id
 
             UNION ALL
 
             SELECT
                 sr.article_id,
                 'duty'::text AS workspace,
-                u.display_name AS actor,
-                sr.decided_at,
-                sr.decision
+                CASE WHEN fd.article_id IS NOT NULL
+                     THEN fu.display_name
+                     ELSE u.display_name
+                END AS actor,
+                COALESCE(fd.decided_at, sr.decided_at) AS decided_at,
+                COALESCE(fd.decision, sr.decision) AS decision,
+                sr.decision AS current_decision
             FROM shift_reviews sr
             JOIN page_hits ph ON ph.canonical_article_id = sr.article_id
             LEFT JOIN console_users u ON u.id = sr.updated_by_user_id
+            LEFT JOIN first_decisions fd
+              ON fd.workspace = 'duty'
+             AND fd.scope_id = sr.shift_id::text
+             AND fd.article_id = sr.article_id
+            LEFT JOIN console_users fu ON fu.id = fd.actor_user_id
         ),
         decisions AS (
             SELECT
                 article_id,
-                BOOL_OR(decision = 'discarded') AS has_discarded,
+                -- 「放弃」只认首次就放弃、且没有任何一方首次采纳/备选过的文章。
+                BOOL_OR(decision = 'discarded')
+                    AND NOT BOOL_OR(decision IN ('selected', 'backup', 'exported'))
+                    AS has_discarded,
                 JSONB_AGG(
                     JSONB_BUILD_OBJECT(
                         'workspace', workspace,
                         'actor', actor,
                         'decided_at', decided_at,
-                        'decision', decision
+                        'decision', decision,
+                        'current_decision', current_decision
                     )
                     ORDER BY decided_at DESC NULLS LAST, workspace
                 ) AS manual_decisions

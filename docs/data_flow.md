@@ -508,6 +508,7 @@ ns.created_at >= s.starts_at AND ns.created_at < s.ends_at
 | 入池为每位在职管理员各写一行 | 管理员候选池采用预写且彼此隔离 | 新闻缺失、重复或新决定被覆盖 |
 | 各来源 `article_id` 必须稳定 | 全链路的关联键 | 同一篇文章重复入库，去重失效 |
 | `detail_fetched_at` 与正文成对写入 | 详情补抓只挑「正文为空且 `detail_fetched_at` 为空」的行 | 不写标记：该行会被当成没抓过反复补抓；已抓过（含无文字的纯图片版）却没写标记，也会被反复重抓 |
+| 复核决定类 `review_events` 的 before/after 形状不可改 | 全库检索的人工复核「首次操作」由 `shift_review.decide`/`shift_review.update`/`manual_review.decide`/`duty_summary.import` 事件的逐条 before/after（`article_id` + `decision`/`status`）还原，决定表只存当前状态 | 改名、改键或批量写入不再记逐条，检索抽屉退回显示最终状态，无报错 |
 | `manual_clusters` 是缓存 | 由计划任务整表重建 | ——（可安全清空） |
 | 管理员聚类取数与人工决定无关 | 共享缓存只覆盖最新 5000 条可导出新闻，展示时再按查看者 pending 过滤 | 一位管理员的进度改变其他人的聚类结果 |
 | 聚类不区分报别 | 待筛选池本来就不分报别 | 加回报别维度会导致 `cluster_id` 唯一约束冲突 |

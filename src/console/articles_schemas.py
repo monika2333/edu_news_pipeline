@@ -24,7 +24,10 @@ class NewsArticleManualDecision(BaseModel):
     workspace: Literal["admin", "duty"]
     actor: Optional[str] = None
     decided_at: Optional[datetime] = None
+    # decision 是该行从待处理第一次做出的决定（首次操作），actor/decided_at 跟随它；
+    # current_decision 是决定表里的当前状态，仅供参考，不参与归因。
     decision: str
+    current_decision: Optional[str] = None
 
 
 class NewsArticleAttribution(BaseModel):

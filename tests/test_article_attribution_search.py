@@ -72,6 +72,7 @@ def _create_temp_search_tables(cur: psycopg.Cursor) -> None:
         "submitted_reports",
         "submitted_report_items",
         "score_feedbacks",
+        "review_events",
     ):
         cur.execute(
             f"CREATE TEMP TABLE {table} "
@@ -407,7 +408,7 @@ def _seed_attribution_scenarios(cur: psycopg.Cursor) -> None:
             decided_by_user_id,
             decided_at
         )
-        VALUES (%s, 'attr-discarded', 'selected', %s, %s)
+        VALUES (%s, 'attr-discarded', 'discarded', %s, %s)
         """,
         (user_id, user_id, now - timedelta(minutes=2)),
     )
@@ -635,6 +636,219 @@ class _FakeNewsSummaries:
 class _FakeAdapter:
     def __init__(self) -> None:
         self.news_summaries = _FakeNewsSummaries()
+
+
+def _seed_first_decision_scenarios(cur: psycopg.Cursor) -> tuple[UUID, UUID]:
+    """人工复核「首次操作」场景：决定表只存当前状态，首次操作来自审计日志。"""
+    now = datetime.now(timezone.utc)
+    duty_user = UUID("33333333-3333-3333-3333-333333333333")
+    admin_user = UUID("44444444-4444-4444-4444-444444444444")
+    shift_id = UUID("55555555-5555-5555-5555-555555555555")
+    cur.executemany(
+        """
+        INSERT INTO console_users (id, username, display_name, password_hash, role)
+        VALUES (%s, %s, %s, 'not-a-real-hash', %s)
+        """,
+        [
+            (duty_user, "duty", "值班甲", "duty"),
+            (admin_user, "boss", "管理员乙", "admin"),
+        ],
+    )
+    article_ids = [
+        "first-kept-later-discarded",
+        "first-discarded-later-selected",
+        "first-discarded-only",
+        "first-admin-import",
+    ]
+    for article_id in article_ids:
+        cur.execute(
+            """
+            INSERT INTO raw_articles (article_id, title, content_markdown, fetched_at)
+            VALUES (%s, %s, %s, %s)
+            """,
+            (article_id, article_id, f"firstop {article_id}", now - timedelta(days=3)),
+        )
+        cur.execute(
+            """
+            INSERT INTO news_summaries (
+                article_id, title, llm_summary, content_markdown, status, score,
+                external_importance_status, external_importance_score, created_at
+            )
+            VALUES (%s, %s, '', %s, 'ready_for_export', 80, 'ready_for_export', 80, %s)
+            """,
+            (article_id, article_id, f"firstop {article_id}", now - timedelta(days=3)),
+        )
+    # 当前状态：前两篇的值班决定后来都被改过，第三篇首次就放弃。
+    current = {
+        "first-kept-later-discarded": "discarded",
+        "first-discarded-later-selected": "selected",
+        "first-discarded-only": "discarded",
+    }
+    for article_id, decision in current.items():
+        cur.execute(
+            """
+            INSERT INTO shift_reviews (
+                shift_id, article_id, created_by_user_id, updated_by_user_id,
+                decision, decided_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            (shift_id, article_id, duty_user, duty_user, decision, now),
+        )
+    cur.execute(
+        """
+        INSERT INTO manual_reviews (
+            owner_user_id, article_id, status, decided_by_user_id, decided_at
+        )
+        VALUES (%s, 'first-admin-import', 'discarded', %s, %s)
+        """,
+        (admin_user, admin_user, now),
+    )
+
+    def _event(action, target_type, target_id, actor, before, after, at):
+        cur.execute(
+            """
+            INSERT INTO review_events (
+                actor_user_id, action, target_type, target_id,
+                before_data, after_data, created_at
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """,
+            (
+                actor,
+                action,
+                target_type,
+                target_id,
+                Json(before) if before is not None else None,
+                Json(after),
+                at,
+            ),
+        )
+
+    sid = str(shift_id)
+
+    def _duty_row(article_id: str, decision: str) -> dict[str, Any]:
+        return {"shift_id": sid, "article_id": article_id, "decision": decision}
+
+    t0 = now - timedelta(days=2)
+    # 第一次批量决定：before 为 null（行还不存在）或 pending，按下标对齐。
+    _event(
+        "shift_review.decide",
+        "shift_review_batch",
+        sid,
+        duty_user,
+        {"items": [None, _duty_row("first-discarded-later-selected", "pending"), None]},
+        {
+            "items": [
+                _duty_row("first-kept-later-discarded", "backup"),
+                _duty_row("first-discarded-later-selected", "discarded"),
+                _duty_row("first-discarded-only", "discarded"),
+            ]
+        },
+        t0,
+    )
+    # 之后的改动：备选 → 放弃；放弃 → 恢复待处理 → 采纳。都不该影响首次操作。
+    _event(
+        "shift_review.decide",
+        "shift_review_batch",
+        sid,
+        duty_user,
+        {"items": [_duty_row("first-kept-later-discarded", "backup")]},
+        {"items": [_duty_row("first-kept-later-discarded", "discarded")]},
+        t0 + timedelta(hours=1),
+    )
+    _event(
+        "shift_review.decide",
+        "shift_review_batch",
+        sid,
+        duty_user,
+        {"items": [_duty_row("first-discarded-later-selected", "discarded")]},
+        {"items": [_duty_row("first-discarded-later-selected", "pending")]},
+        t0 + timedelta(hours=2),
+    )
+    _event(
+        "shift_review.update",
+        "shift_review",
+        f"{sid}:first-discarded-later-selected",
+        duty_user,
+        _duty_row("first-discarded-later-selected", "pending"),
+        _duty_row("first-discarded-later-selected", "selected"),
+        t0 + timedelta(hours=3),
+    )
+    # 管理员：值班结果导入为采纳（pending → selected），后来自己放弃。
+    _event(
+        "duty_summary.import",
+        "duty_shift",
+        sid,
+        admin_user,
+        {"manual_reviews": [{"article_id": "first-admin-import", "status": "pending"}]},
+        {
+            "manual_reviews": [{"article_id": "first-admin-import", "status": "selected"}],
+            "target_status": "selected",
+        },
+        t0 + timedelta(hours=4),
+    )
+    _event(
+        "manual_review.decide",
+        "manual_review_batch",
+        "zongbao",
+        admin_user,
+        {"items": [{"article_id": "first-admin-import", "status": "selected"}]},
+        {"items": [{"article_id": "first-admin-import", "status": "discarded"}]},
+        t0 + timedelta(hours=5),
+    )
+    return duty_user, admin_user
+
+
+def test_review_step_shows_first_decision_not_final_state() -> None:
+    settings = get_settings()
+    with psycopg.connect(
+        host=settings.db_host,
+        port=settings.db_port,
+        user=settings.db_user,
+        password=settings.db_password,
+        dbname=settings.db_name,
+        autocommit=False,
+        row_factory=dict_row,
+    ) as conn:
+        with conn.cursor() as cur:
+            _create_temp_search_tables(cur)
+            _seed_first_decision_scenarios(cur)
+            by_id = {}
+            for article_id in (
+                "first-kept-later-discarded",
+                "first-discarded-later-selected",
+                "first-discarded-only",
+                "first-admin-import",
+            ):
+                result, _ = _search(cur, [article_id])
+                assert len(result["items"]) == 1
+                by_id[article_id] = result["items"][0]
+
+    kept = by_id["first-kept-later-discarded"]
+    assert kept["attribution_level"] == "not_reviewed"
+    [decision] = kept["attribution_manual_decisions"]
+    assert decision["decision"] == "backup"
+    assert decision["current_decision"] == "discarded"
+    assert decision["actor"] == "值班甲"
+
+    flipped = by_id["first-discarded-later-selected"]
+    assert flipped["attribution_level"] == "discarded"
+    [decision] = flipped["attribution_manual_decisions"]
+    assert decision["decision"] == "discarded"
+    assert decision["current_decision"] == "selected"
+
+    only = by_id["first-discarded-only"]
+    assert only["attribution_level"] == "discarded"
+    assert only["attribution_manual_decisions"][0]["decision"] == "discarded"
+
+    imported = by_id["first-admin-import"]
+    assert imported["attribution_level"] == "not_reviewed"
+    [decision] = imported["attribution_manual_decisions"]
+    assert decision["workspace"] == "admin"
+    assert decision["decision"] == "selected"
+    assert decision["current_decision"] == "discarded"
+    assert decision["actor"] == "管理员乙"
 
 
 def test_service_preserves_missing_fields_and_zero_scores(monkeypatch) -> None:

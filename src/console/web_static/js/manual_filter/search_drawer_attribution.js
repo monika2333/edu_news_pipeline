@@ -104,12 +104,27 @@ function renderSearchEmptyState(data) {
     return box;
 }
 
-// 人工复核节点的决定明细行：工作区 · 操作人 · 时间 · 决定。
+const MANUAL_DECISION_LABELS = {
+    pending: '待处理',
+    selected: '采纳',
+    backup: '备选',
+    discarded: '放弃',
+    exported: '已导出'
+};
+
+function formatDecisionLabel(value) {
+    if (!value) return '-';
+    return MANUAL_DECISION_LABELS[value] || value;
+}
+
+// 人工复核节点的决定明细行：工作区 · 操作人 · 时间 · 首次决定。
+// 后端给的 decision 是从待处理第一次做出的决定，actor/decided_at 都是那一次的；
+// 之后改成什么（current_decision）按用户要求不展示、不参与归因。
 function formatDecisionLine(decision) {
     const workspace = MANUAL_WORKSPACE_LABELS[decision.workspace] || decision.workspace || '未知工作区';
     const actor = decision.actor || '未知操作人';
     const time = formatLocalDateTime(decision.decided_at);
-    return `${workspace} · ${actor} · ${time} · ${decision.decision || '-'}`;
+    return `${workspace} · ${actor} · ${time} · ${formatDecisionLabel(decision.decision)}`;
 }
 
 // 节点小字：相关性/重要性标分数（无分数则不标），
@@ -136,6 +151,11 @@ function renderStepExtra(stepKey, stepState, attribution) {
             // 浮层定位依赖 .attribution-step 的 position: relative，
             // 悬浮整个节点（圆点/标签/小字）都会触发，由 CSS 控制显隐。
             const tooltip = createEl('div', 'attribution-step-tooltip');
+            tooltip.appendChild(createEl(
+                'div',
+                'attribution-step-tooltip-title',
+                '首次操作（从待处理第一次做出的决定）'
+            ));
             decisions.forEach(decision => {
                 tooltip.appendChild(createEl(
                     'div',

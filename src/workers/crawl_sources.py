@@ -42,6 +42,16 @@ from src.adapters.http_bjrb import (
     fetch_article as bjrb_fetch_article,
     list_issue_items as bjrb_list_issue_items,
 )
+from src.adapters.http_bjnews_epaper import (
+    DEFAULT_DELAY as XJB_DEFAULT_DELAY,
+    DEFAULT_TIMEOUT as XJB_DEFAULT_TIMEOUT,
+    XjbIssueItem,
+    XjbIssueNotPublished,
+    article_to_detail_row as xjb_article_to_detail_row,
+    article_to_feed_row as xjb_article_to_feed_row,
+    fetch_article as xjb_fetch_article,
+    list_issue_items as xjb_list_issue_items,
+)
 from src.adapters.http_bjwb import (
     DEFAULT_DELAY as BJWB_DEFAULT_DELAY,
     DEFAULT_TIMEOUT as BJWB_DEFAULT_TIMEOUT,
@@ -1041,6 +1051,55 @@ def _run_bjwb_flow(
     )
 
 
+def _run_xjb_flow(
+    *,
+    adapter: Any,
+    keywords: Sequence[str],
+    remaining_limit: Optional[int],
+    timeout_value: float,
+    delay_value: float,
+) -> CrawlStats:
+    def prepare_feed(item: XjbIssueItem, fetched_at: datetime) -> Tuple[str, Dict[str, Any]]:
+        article_id = str(item.article_id or "").strip()
+        return article_id, xjb_article_to_feed_row(item, fetched_at=fetched_at)
+
+    def fetch_detail_row(
+        item: XjbIssueItem,
+        _article_id: str,
+        detail_fetched_at: datetime,
+    ) -> Dict[str, Any]:
+        article = xjb_fetch_article(item, timeout=timeout_value)
+        return xjb_article_to_detail_row(article, detail_fetched_at=detail_fetched_at)
+
+    # 只有 XJB_DATE 指定的历史刊期不存在时才会走到「尚未上线」（站方 301 回首页）；
+    # 记一行后正常结束，不进 failed_sources。网络错误、5xx、解析失败照常抛出。
+    try:
+        issue_items = xjb_list_issue_items(
+            limit=remaining_limit,
+            timeout=timeout_value,
+        )
+    except XjbIssueNotPublished as exc:
+        log_info(WORKER, str(exc))
+        return _empty_stats()
+
+    return _run_source_flow(
+        adapter=adapter,
+        flow=SourceFlow(
+            source="xjb",
+            display_name="Beijing News Epaper",
+            list_items=lambda _limit, _existing: issue_items,
+            prepare_feed=prepare_feed,
+            fetch_detail=fetch_detail_row,
+            load_existing_ids=False,
+            count_prepare_errors=True,
+            missing_ids_fallback="all",
+            detail_delay=delay_value,
+        ),
+        keywords=keywords,
+        remaining_limit=remaining_limit,
+    )
+
+
 def _run_zgjsb_flow(
     *,
     adapter: Any,
@@ -1215,6 +1274,13 @@ def _bjwb_runner_kwargs(_context: SourceRunContext) -> Dict[str, Any]:
     }
 
 
+def _xjb_runner_kwargs(_context: SourceRunContext) -> Dict[str, Any]:
+    return {
+        "timeout_value": _env_float("XJB_TIMEOUT", XJB_DEFAULT_TIMEOUT),
+        "delay_value": max(0.0, _env_float("XJB_DELAY", XJB_DEFAULT_DELAY)),
+    }
+
+
 def _zgjsb_runner_kwargs(_context: SourceRunContext) -> Dict[str, Any]:
     return {
         "timeout_value": _env_float("ZGJSB_TIMEOUT", ZGJSB_DEFAULT_TIMEOUT),
@@ -1264,6 +1330,11 @@ _SOURCE_REGISTRY: Dict[str, SourceRegistration] = {
         runner_name="_run_bjwb_flow",
         kwargs_factory=_bjwb_runner_kwargs,
         aliases=("beijingwanbao",),
+    ),
+    "xjb": SourceRegistration(
+        runner_name="_run_xjb_flow",
+        kwargs_factory=_xjb_runner_kwargs,
+        aliases=("bjnews",),
     ),
     "zgjsb": SourceRegistration(
         runner_name="_run_zgjsb_flow",

@@ -315,12 +315,12 @@ SCORE_KEYWORD_BONUSES_PATH
 每小时抓取来源及其顺序已迁入控制台设置页。一次性流水线需要覆盖来源时，使用
 `python -m scripts.run_pipeline_once --sources ...` 或 `python -m src.cli.main crawl --sources ...`。
 
-当前支持的值：`toutiao`、`tencent`/`qq`、`chinanews`、`chinanews_xj`、`jyb`、`chinadaily`、`gmw`、`qianlong`、`xinhua`、`xinhua_edu`、`stdaily`、`bbtnews`、`laodongwubao`/`ldwb`、`bjrb`/`beijingdaily`、`bjwb`/`beijingwanbao`、`zgjsb`/`chinateacher`、`btime`、`beijinghao`、`xinjinghao`。
+当前支持的值：`toutiao`、`tencent`/`qq`、`chinanews`、`chinanews_xj`、`jyb`、`chinadaily`、`gmw`、`qianlong`、`xinhua`、`xinhua_edu`、`stdaily`、`bbtnews`、`laodongwubao`/`ldwb`、`bjrb`/`beijingdaily`、`bjwb`/`beijingwanbao`、`zgjsb`/`chinateacher`、`xjb`/`bjnews`、`btime`、`beijinghao`、`xinjinghao`。
 
 `xinhua_edu`（新华网教育频道）默认不在已保存的来源列表里，部署后在控制台
 「设置 → 数据源」手动启用；有噪音时可单独关闭，无需发版。
 
-北京日报、北京晚报、劳动午报和中国教师报是**电子报**来源，不能加入每小时来源列表。服务器上只注册
+北京日报、北京晚报、劳动午报、中国教师报和新京报是**电子报**来源，不能加入每小时来源列表。服务器上只注册
 **一个**电子报计划任务 `scripts/tasks/register-epapers.ps1`（默认任务名 `EduNews_Epapers`，
 默认时间 **08:00、12:00、16:00、20:00、00:00**），它调用 `scripts/run_epapers.ps1` →
 `python -m scripts.run_pipeline_once --steps crawl-epapers`，按 `app_settings.epaper_sources`
@@ -450,11 +450,20 @@ ZGJSB_DATE=
 ZGJSB_TIMEOUT=20
 ZGJSB_DELAY=0.2
 ZGJSB_BASE_URL=http://chinateacher.jyb.cn/zgjsb
+
+# Beijing News / XJB（新京报电子报，稿件来源与「新京号」同为「新京报」）
+# 留空表示跟随首页跳转抓站点当前最新一期；历史补抓填某一期的日期（YYYYMMDD 或 YYYY-MM-DD）
+XJB_DATE=
+XJB_TIMEOUT=20
+XJB_DELAY=0.3
+XJB_BASE_URL=https://epaper.bjnews.com.cn
 ```
 
 `BJRB_DATE` 为空时默认抓取当前北京时间日期；历史回补可临时设置为 `YYYYMMDD`。北京日报由 `EduNews_Epapers` 任务每天 08:00、12:00、16:00、20:00、00:00 统一抓取；当天这一期尚未上线时只记一行「北京日报 YYYYMMDD 期尚未上线」并跳过该来源，不计入抓取失败。本仓库不在开发机注册该定时任务。
 
 `BJWB_DATE` 为空时跟随 `paperindex.htm` 抓站点当前最新一期（不按「今天」拼日期：晚报当天的版通常下午才上线，按当天日期会在 00:00/08:00/12:00 三轮反复抓空，也兜不住 23:30 之后才上传的尾单）；历史补抓可临时设置为 `YYYYMMDD`。北京晚报同样由 `EduNews_Epapers` 任务抓取，在控制台「设置 → 数据源 → 电子报」打开开关后才生效（新来源默认关闭）。
+
+`XJB_DATE` 为空时跟随首页的 meta refresh 抓站点当前最新一期（新一期约前一天 23:30 上传）；每期只请求一次 `html/YYYY/YYYYMMDD/data.json` 拿到全部版面和稿件，再逐篇抓正文。指定的历史刊期不存在时站方 301 回首页，按「尚未上线」记一行跳过、不计失败。新京报同样默认关闭，在「设置 → 数据源 → 电子报」打开。
 
 ## Feishu 通知
 

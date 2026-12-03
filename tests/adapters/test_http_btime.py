@@ -289,3 +289,249 @@ def test_row_builders_force_btime_as_source() -> None:
     )
 
     assert feed_row["source"] == detail_row["source"] == "北京时间"
+
+
+# --- BTV 电视栏目与视频转写 ---------------------------------------------------
+
+COLUMN_HASH = "2ad96896209bfcf73065cdf1513ee8c0"
+COLUMN_PAGE_HTML = (
+    '<html><head><title>北京您早_北京时间</title></head><body><script>'
+    'columnData: {"jcpd":"btv_' + COLUMN_HASH + '_wonderful","zx":"news_' + COLUMN_HASH + '"}'
+    "</script></body></html>"
+)
+
+
+def _infoflow_row(gid: str, title: str, pdate: int) -> dict[str, Any]:
+    return {
+        "gid": gid,
+        "type": 3,
+        "url": f"http://item.btime.com/{gid}",
+        "open_url": f"http://item.btime.com/{gid}",
+        "data": {"title": title, "pdate": str(pdate), "source": "北京您早", "duration": "03:26"},
+    }
+
+
+class ColumnResponse:
+    def __init__(self, *, text: str = "", payload: Any = None) -> None:
+        self.text = text
+        self._payload = payload
+        self.encoding = "utf-8"
+        self.content = text.encode("utf-8")
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> Any:
+        return self._payload
+
+
+class ColumnSession:
+    def __init__(self, lists: dict[str, list[dict[str, Any]]]) -> None:
+        self.lists = lists
+        self.calls: list[dict[str, Any]] = []
+
+    def get(self, url: str, **kwargs: Any) -> ColumnResponse:
+        self.calls.append({"url": url, **kwargs})
+        if url == http_btime.INFOFLOW_API_URL:
+            rows = self.lists.get(kwargs["params"]["list_id"], [])
+            return ColumnResponse(payload={"errno": 0, "data": {"list": rows}})
+        return ColumnResponse(text=COLUMN_PAGE_HTML)
+
+
+def test_btv_column_urls_become_prefixed_identifiers() -> None:
+    full = http_btime.parse_uid_input("https://www.btime.com/btv/btvxw_bjnz")
+    bare = http_btime.parse_uid_input("www.btime.com/btv/btvxw_bjxm/")
+
+    assert (full.uid, full.profile_url) == ("btv:btvxw_bjnz", "https://www.btime.com/btv/btvxw_bjnz")
+    assert (bare.uid, bare.profile_url) == ("btv:btvxw_bjxm", "https://www.btime.com/btv/btvxw_bjxm")
+    assert http_btime.is_btv_identifier(full.uid)
+    assert not http_btime.is_btv_identifier(http_btime.parse_uid_input("2874221").uid)
+    assert http_btime.parse_btv_column("https://item.btime.com/btv/btvxw_bjnz") is None
+
+
+def test_btv_day_list_ids_use_beijing_date_for_today_and_yesterday() -> None:
+    # 2026-12-02 17:30 UTC is already 2026-12-03 in Beijing.
+    now = datetime(2026, 12, 2, 17, 30, tzinfo=timezone.utc)
+
+    assert http_btime._btv_day_list_ids(COLUMN_HASH, now) == [
+        f"btv_{COLUMN_HASH}_s0_2026_1203",
+        f"btv_{COLUMN_HASH}_s0_2026_1202",
+    ]
+
+
+def test_list_items_reads_btv_column_day_lists_and_skips_existing(monkeypatch: Any) -> None:
+    now = datetime.now(http_btime.CHINA_TZ)
+    today, yesterday = http_btime._btv_day_list_ids(COLUMN_HASH, now)
+    session = ColumnSession(
+        {
+            today: [_infoflow_row("g1", "片段一", 1796262751), _infoflow_row("g2", "片段二", 1796262700)],
+            yesterday: [_infoflow_row("g3", "片段三", 1796176000), _infoflow_row("g1", "重复", 1)],
+        }
+    )
+    monkeypatch.setattr(http_btime, "_session", lambda: session)
+    monkeypatch.delenv("BTIME_BTV_MAX_ITEMS_PER_RUN", raising=False)
+
+    items = http_btime.list_items(
+        entries=[http_btime.parse_uid_input("https://www.btime.com/btv/btvxw_bjnz")],
+        existing_ids={"btime:g2"},
+    )
+
+    assert [item.gid for item in items] == ["g1", "g3"]
+    assert items[0].url == "https://item.btime.com/g1"
+    assert items[0].section == "北京时间"
+    assert session.calls[0]["url"] == "https://www.btime.com/btv/btvxw_bjnz"
+    flow_calls = [call for call in session.calls if call["url"] == http_btime.INFOFLOW_API_URL]
+    assert [call["params"]["list_id"] for call in flow_calls] == [today, yesterday]
+    assert flow_calls[0]["params"]["count"] == http_btime.BTV_INFOFLOW_COUNT
+
+
+def test_btv_column_caps_new_items_per_run(monkeypatch: Any) -> None:
+    now = datetime.now(http_btime.CHINA_TZ)
+    today, yesterday = http_btime._btv_day_list_ids(COLUMN_HASH, now)
+    session = ColumnSession(
+        {
+            today: [_infoflow_row(f"t{i}", f"今天{i}", 1796262751 - i) for i in range(3)],
+            yesterday: [_infoflow_row("y0", "昨天", 1796176000)],
+        }
+    )
+    monkeypatch.setattr(http_btime, "_session", lambda: session)
+    monkeypatch.setenv("BTIME_BTV_MAX_ITEMS_PER_RUN", "2")
+
+    items = http_btime.list_items(entries=[http_btime.parse_uid_input("btv:btvxw_bjnz")])
+
+    assert [item.gid for item in items] == ["t0", "t1"]
+    assert all(call["params"]["list_id"] != yesterday for call in session.calls if call.get("params"))
+
+
+def test_column_page_without_clip_list_raises() -> None:
+    import pytest
+
+    with pytest.raises(RuntimeError):
+        http_btime._parse_column_hash("<html>no column data</html>")
+
+
+CLIP_PAGE_HTML = """
+<html><head><title>北京六成多特殊学生在普通学校随班就读_北京时间</title></head><body>
+<div class="seo_aritcle_content"><div class="article_content">
+<h1>北京六成多特殊学生在普通学校随班就读</h1>
+<article><p>北京六成多特殊学生在普通学校随班就读</p></article></div></div>
+<script>
+App.data = extend(App.data, {
+  page_data: {"type":"video","streams":[],"gid":"25bkpmi2psm7nt7b2f5utfh8449","title":"北京六成多特殊学生在普通学校随班就读","content":[],"news_type":3,"video_length":206},
+  topic_data: {"modules":[{"modules":[[{"data":{"gid":"25bkpmi2psm7nt7b2f5utfh8449","news_type":3,"content":[]}}]]}]}
+});
+</script></body></html>
+"""
+
+
+class DetailSession:
+    def __init__(self, html_text: str) -> None:
+        self.html_text = html_text
+        self.calls: list[dict[str, Any]] = []
+
+    def get(self, url: str, **kwargs: Any) -> ColumnResponse:
+        self.calls.append({"url": url, **kwargs})
+        if url == http_btime.VIDEO_PLAY_API_URL:
+            return ColumnResponse(
+                payload={
+                    "errno": 0,
+                    "data": {
+                        "video_stream": [
+                            {"stream_url": "http://mp4.v.btime.com/vod/clip.mp4?time=1&sign=x"}
+                        ]
+                    },
+                }
+            )
+        return ColumnResponse(text=self.html_text)
+
+
+class FakeTranscriber:
+    def __init__(self, text: str = "第一句话。第二句话。", *, max_seconds: int = 900, error: Any = None) -> None:
+        self.text = text
+        self.max_seconds = max_seconds
+        self.error = error
+        self.urls: list[str] = []
+
+    def transcribe_url(self, url: str, *, session: Any = None) -> str:
+        self.urls.append(url)
+        if self.error is not None:
+            raise self.error
+        return self.text
+
+
+def test_video_detail_body_is_the_transcript(monkeypatch: Any) -> None:
+    session = DetailSession(CLIP_PAGE_HTML)
+    transcriber = FakeTranscriber()
+    monkeypatch.setattr(http_btime, "_session", lambda: session)
+    monkeypatch.setattr(http_btime.asr_sensevoice, "get_transcriber", lambda: transcriber)
+
+    data = http_btime.fetch_detail("https://item.btime.com/25bkpmi2psm7nt7b2f5utfh8449")
+
+    assert data["content_markdown"] == "第一句话。第二句话。"
+    assert transcriber.urls == ["https://mp4.v.btime.com/vod/clip.mp4?time=1&sign=x"]
+    play_call = session.calls[1]
+    assert play_call["params"] == {"os_type": "h5", "id": "25bkpmi2psm7nt7b2f5utfh8449"}
+
+
+def test_video_transcript_follows_embedded_text(monkeypatch: Any) -> None:
+    html_text = VIDEO_DETAIL_HTML.replace(
+        "topic_data:",
+        'page_data: {"gid":"40kud0l2r4r8b5q870cf6p21lvv","news_type":3,"video_length":120},\n        topic_data:',
+    )
+    monkeypatch.setattr(http_btime, "_session", lambda: DetailSession(html_text))
+    monkeypatch.setattr(http_btime.asr_sensevoice, "get_transcriber", lambda: FakeTranscriber("转写内容。"))
+
+    data = http_btime.fetch_detail("https://item.btime.com/40kud0l2r4r8b5q870cf6p21lvv")
+
+    assert data["content_markdown"].split("\n\n") == ["第一段正文，含 & 符号。", "第二段正文。", "转写内容。"]
+
+
+def test_video_detail_without_transcriber_keeps_page_text(monkeypatch: Any) -> None:
+    session = DetailSession(CLIP_PAGE_HTML)
+    monkeypatch.setattr(http_btime, "_session", lambda: session)
+    monkeypatch.setattr(http_btime.asr_sensevoice, "get_transcriber", lambda: None)
+
+    data = http_btime.fetch_detail("https://item.btime.com/25bkpmi2psm7nt7b2f5utfh8449")
+
+    assert data["content_markdown"] == http_btime._parse_detail_html(CLIP_PAGE_HTML, "x")["content_markdown"]
+    assert len(session.calls) == 1
+
+
+def test_video_transcription_failure_keeps_page_text(monkeypatch: Any) -> None:
+    monkeypatch.setattr(http_btime, "_session", lambda: DetailSession(CLIP_PAGE_HTML))
+    monkeypatch.setattr(
+        http_btime.asr_sensevoice,
+        "get_transcriber",
+        lambda: FakeTranscriber(error=RuntimeError("download failed")),
+    )
+
+    data = http_btime.fetch_detail("https://item.btime.com/25bkpmi2psm7nt7b2f5utfh8449")
+
+    assert data["title"] == "北京六成多特殊学生在普通学校随班就读"
+    assert "第一句话" not in data["content_markdown"]
+
+
+def test_overlong_video_is_not_transcribed(monkeypatch: Any) -> None:
+    session = DetailSession(CLIP_PAGE_HTML)
+    transcriber = FakeTranscriber(max_seconds=120)
+    monkeypatch.setattr(http_btime, "_session", lambda: session)
+    monkeypatch.setattr(http_btime.asr_sensevoice, "get_transcriber", lambda: transcriber)
+
+    http_btime.fetch_detail("https://item.btime.com/25bkpmi2psm7nt7b2f5utfh8449")
+
+    assert transcriber.urls == []
+    assert len(session.calls) == 1
+
+
+def test_text_article_never_touches_transcription(monkeypatch: Any) -> None:
+    session = DetailSession(DETAIL_HTML)
+    monkeypatch.setattr(http_btime, "_session", lambda: session)
+
+    def boom() -> Any:
+        raise AssertionError("text articles must not load the ASR model")
+
+    monkeypatch.setattr(http_btime.asr_sensevoice, "get_transcriber", boom)
+
+    data = http_btime.fetch_detail("http://item.btime.com/43r9knd9fc388q9qfgtr1q0k5i0")
+
+    assert "视频稿的一句说明" in data["content_markdown"]

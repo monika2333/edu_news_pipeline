@@ -69,3 +69,6 @@ tests/js/node_modules/
 
 .scratch/
 .zcodeignore
+
+# SenseVoice speech-to-text model for Btime video news (scripts/download_asr_model.py)
+models/

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import html
 import json
+import logging
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -11,6 +13,7 @@ from urllib.parse import parse_qs, urljoin, urlsplit, urlunsplit
 import requests
 from bs4 import BeautifulSoup, Tag
 
+from src.adapters import asr_sensevoice
 from src.adapters.http_common import build_session, decode_response, html_to_markdown as common_html_to_markdown
 from src.adapters.http_linked_page_rows import build_detail_update as build_linked_detail_update
 from src.adapters.http_linked_page_rows import feed_item_to_row as linked_feed_item_to_row
@@ -18,9 +21,22 @@ from src.adapters.http_linked_page_rows import feed_item_to_row as linked_feed_i
 LIST_API_URL = "https://record.btime.com/getNews"
 PROFILE_BASE_URL = "https://record.btime.com/show"
 ITEM_BASE_URL = "https://item.btime.com/"
+# BTV 电视栏目（如「北京您早」「北京新闻」）：栏目页给出 list_id 前缀，
+# 按天的片段列表走 infoFlow 接口，单条视频的 MP4 地址走 video/play 接口。
+BTV_COLUMN_BASE_URL = "https://www.btime.com/btv/"
+BTV_IDENTIFIER_PREFIX = "btv:"
+INFOFLOW_API_URL = "https://pc.api.btime.com/btimeweb/infoFlow"
+VIDEO_PLAY_API_URL = "https://app.api.btime.com/video/play"
+BTV_INFOFLOW_COUNT = 100
+BTV_LIST_DAYS = 2
+# 每个栏目每轮最多取多少条新片段（每条要下载视频并转写，约半分钟）。
+# 列表按发布时间倒序，没取到的较早片段下一轮接着取，首爬不会一轮压垮整点任务。
+BTV_DEFAULT_MAX_ITEMS_PER_RUN = 30
+VIDEO_NEWS_TYPE = 3
 SOURCE_NAME = "北京时间"
 ARTICLE_ID_PREFIX = "btime:"
 CHINA_TZ = timezone(timedelta(hours=8))
+LOGGER = logging.getLogger(__name__)
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -71,10 +87,42 @@ def parse_uid(raw: str) -> str:
     return value
 
 
+def btv_column_url(code: str) -> str:
+    return f"{BTV_COLUMN_BASE_URL}{code}"
+
+
+def parse_btv_column(raw: str) -> Optional[str]:
+    """Return the BTV column code for ``www.btime.com/btv/<code>`` input, else None."""
+
+    value = (raw or "").strip().lstrip("\ufeff")
+    if value.startswith(BTV_IDENTIFIER_PREFIX):
+        value = btv_column_url(value[len(BTV_IDENTIFIER_PREFIX) :])
+    if not re.match(r"^(https?:)?//", value, re.IGNORECASE):
+        if not value.lower().startswith("www.btime.com/"):
+            return None
+        value = f"https://{value}"
+    parsed = urlsplit(value if not value.startswith("//") else f"https:{value}")
+    if (parsed.hostname or "").lower() not in {"www.btime.com", "btime.com"}:
+        return None
+    match = re.fullmatch(r"/btv/([A-Za-z0-9_]+)/?", parsed.path or "")
+    return match.group(1) if match else None
+
+
+def is_btv_identifier(uid: str) -> bool:
+    return (uid or "").startswith(BTV_IDENTIFIER_PREFIX)
+
+
 def parse_uid_input(raw: str) -> UidEntry:
     cleaned = (raw or "").strip().lstrip("\ufeff")
     if not cleaned:
         raise ValueError("Empty Btime uid")
+    column_code = parse_btv_column(cleaned)
+    if column_code:
+        return UidEntry(
+            uid=f"{BTV_IDENTIFIER_PREFIX}{column_code}",
+            profile_url=btv_column_url(column_code),
+            raw_source=cleaned,
+        )
     uid = parse_uid(cleaned)
     return UidEntry(
         uid=uid,
@@ -143,7 +191,14 @@ def _parse_feed_payload(
     rows = container.get("data") if isinstance(container, dict) else None
     if not isinstance(rows, list):
         return []
+    return _rows_to_items(rows, existing_ids=existing_ids)
 
+
+def _rows_to_items(
+    rows: list[Any],
+    *,
+    existing_ids: Optional[set[str]] = None,
+) -> list[FeedItemLike]:
     items: list[FeedItemLike] = []
     seen: set[str] = set()
     for row in rows:
@@ -174,6 +229,79 @@ def _parse_feed_payload(
     return items
 
 
+def _parse_infoflow_payload(
+    payload: dict[str, Any],
+    *,
+    existing_ids: Optional[set[str]] = None,
+) -> list[FeedItemLike]:
+    errno = payload.get("errno")
+    if errno not in (None, 0):
+        raise RuntimeError(f"Btime infoFlow error {errno}: {payload.get('msg') or 'unknown error'}")
+    container = payload.get("data") or {}
+    rows = container.get("list") if isinstance(container, dict) else None
+    if not isinstance(rows, list):
+        return []
+    return _rows_to_items(rows, existing_ids=existing_ids)
+
+
+_COLUMN_LIST_PATTERN = re.compile(r'"jcpd"\s*:\s*"btv_([0-9a-f]{16,64})_wonderful"')
+
+
+def _parse_column_hash(html_text: str) -> str:
+    match = _COLUMN_LIST_PATTERN.search(html_text or "")
+    if not match:
+        raise RuntimeError("Btime column page has no clip list id (columnData.jcpd)")
+    return match.group(1)
+
+
+def _btv_day_list_ids(column_hash: str, now: datetime) -> list[str]:
+    local = now.astimezone(CHINA_TZ)
+    return [
+        f"btv_{column_hash}_s0_{day:%Y}_{day:%m%d}"
+        for day in (local - timedelta(days=offset) for offset in range(BTV_LIST_DAYS))
+    ]
+
+
+def _btv_max_items_per_run() -> int:
+    raw = (os.getenv("BTIME_BTV_MAX_ITEMS_PER_RUN") or "").strip()
+    try:
+        value = int(raw) if raw else BTV_DEFAULT_MAX_ITEMS_PER_RUN
+    except ValueError:
+        value = BTV_DEFAULT_MAX_ITEMS_PER_RUN
+    return max(1, value)
+
+
+def _list_btv_column(
+    session: requests.Session,
+    entry: UidEntry,
+    *,
+    existing_ids: set[str],
+    now: datetime,
+) -> list[FeedItemLike]:
+    page = session.get(entry.profile_url, timeout=15)
+    page.raise_for_status()
+    column_hash = _parse_column_hash(decode_response(page))
+    # 栏目每天一次性上线几十条片段（北京您早约 60 条），只取「精彩片段」首包会漏稿，
+    # 所以按天取今天和昨天的完整列表，靠 existing_ids 去重。
+    items: list[FeedItemLike] = []
+    cap = _btv_max_items_per_run()
+    for list_id in _btv_day_list_ids(column_hash, now):
+        if len(items) >= cap:
+            break
+        response = session.get(
+            INFOFLOW_API_URL,
+            params={"list_id": list_id, "refresh": 1, "count": BTV_INFOFLOW_COUNT},
+            headers={"Referer": entry.profile_url},
+            timeout=15,
+        )
+        response.raise_for_status()
+        batch = _parse_infoflow_payload(response.json(), existing_ids=existing_ids)
+        for item in batch[: cap - len(items)]:
+            existing_ids.add(make_article_id(item.gid))
+            items.append(item)
+    return items
+
+
 def list_items(
     entries: list[UidEntry],
     limit: Optional[int] = None,
@@ -188,7 +316,14 @@ def list_items(
     session = _session()
     items: list[FeedItemLike] = []
     known_ids = set(existing_ids or set())
+    now = datetime.now(CHINA_TZ)
     for entry in entries:
+        if is_btv_identifier(entry.uid):
+            for item in _list_btv_column(session, entry, existing_ids=known_ids, now=now):
+                items.append(item)
+                if limit is not None and len(items) >= limit:
+                    return items
+            continue
         response = session.get(
             LIST_API_URL,
             params=_build_list_params(entry.uid),
@@ -303,6 +438,97 @@ def _embedded_content_html(html_text: str) -> str:
     return "".join(f"<p>{html.escape(paragraph)}</p>" for paragraph in plain.split("\n"))
 
 
+_PAGE_DATA_PATTERN = re.compile(r"(?<![A-Za-z0-9_])page_data\s*:\s*\{")
+
+
+def _parse_page_data(html_text: str) -> Optional[dict[str, Any]]:
+    for match in _PAGE_DATA_PATTERN.finditer(html_text or ""):
+        blob = _match_braced_json_object(html_text, match.end() - 1)
+        if blob is None:
+            continue
+        try:
+            payload = json.loads(blob)
+        except ValueError:
+            continue
+        if isinstance(payload, dict):
+            return payload
+    return None
+
+
+def _video_info(html_text: str) -> Optional[dict[str, Any]]:
+    """Return ``{"gid", "length"}`` when the page is a video item, else None."""
+
+    page_data = _parse_page_data(html_text)
+    if not page_data:
+        return None
+    try:
+        news_type = int(page_data.get("news_type") or 0)
+    except (TypeError, ValueError):
+        news_type = 0
+    if news_type != VIDEO_NEWS_TYPE and page_data.get("type") != "video":
+        return None
+    gid = str(page_data.get("gid") or "").strip()
+    if not gid:
+        return None
+    try:
+        length = int(page_data.get("video_length") or 0)
+    except (TypeError, ValueError):
+        length = 0
+    return {"gid": gid, "length": length}
+
+
+def _video_stream_url(session: requests.Session, gid: str) -> str:
+    response = session.get(
+        VIDEO_PLAY_API_URL,
+        params={"os_type": "h5", "id": gid},
+        timeout=15,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if payload.get("errno") not in (None, 0):
+        raise RuntimeError(f"Btime video/play error {payload.get('errno')}")
+    data = payload.get("data") or {}
+    streams = data.get("video_stream") if isinstance(data, dict) else None
+    for stream in streams if isinstance(streams, list) else []:
+        url = str((stream or {}).get("stream_url") or "").strip()
+        if url:
+            # 接口给 http 地址；同一地址 https 可用，且部分网络环境只放行 https。
+            return re.sub(r"^http://", "https://", url, flags=re.IGNORECASE)
+    raise RuntimeError("Btime video/play returned no stream")
+
+
+def _transcribe_video(session: requests.Session, info: dict[str, Any]) -> str:
+    """Return the video's transcript, or "" when ASR is unavailable or fails."""
+
+    transcriber = asr_sensevoice.get_transcriber()
+    if transcriber is None:
+        return ""
+    length = int(info.get("length") or 0)
+    if length and length > transcriber.max_seconds:
+        LOGGER.info(
+            "Btime video %s is %ss long (> %ss); skipped transcription.",
+            info["gid"],
+            length,
+            transcriber.max_seconds,
+        )
+        return ""
+    try:
+        stream_url = _video_stream_url(session, info["gid"])
+        return transcriber.transcribe_url(stream_url, session=session)
+    except Exception as exc:
+        # 转写失败不让整条详情失败：失败的详情不会被重抓，保留页面文字至少还能入库。
+        LOGGER.warning("Btime video %s transcription failed: %s", info["gid"], exc)
+        return ""
+
+
+def _append_transcript(content_html: str, transcript: str) -> str:
+    paragraphs = asr_sensevoice.format_paragraphs(transcript)
+    if not paragraphs:
+        return content_html
+    transcript_html = "".join(f"<p>{html.escape(paragraph)}</p>" for paragraph in paragraphs)
+    return f"{content_html}{transcript_html}"
+
+
 def _parse_detail_html(html_text: str, url: str) -> dict[str, Any]:
     soup = BeautifulSoup(html_text or "", "html.parser")
     title_node = soup.select_one(".article_content > h1, h1")
@@ -342,7 +568,18 @@ def fetch_detail(url: str) -> dict[str, Any]:
     session = _session()
     response = session.get(normalize_url(url), timeout=15)
     response.raise_for_status()
-    return _parse_detail_html(decode_response(response), url)
+    html_text = decode_response(response)
+    data = _parse_detail_html(html_text, url)
+    video = _video_info(html_text)
+    if video is not None:
+        # 视频稿页面只有标题/简介，正文靠语音转写补齐，接在页面已有文字之后。
+        transcript = _transcribe_video(session, video)
+        if transcript:
+            # 只保留 topic_data 里的真正文；HTML 兜底节点对视频稿只是标题复读。
+            content_html = _append_transcript(_embedded_content_html(html_text), transcript)
+            data["content"] = content_html
+            data["content_markdown"] = html_to_markdown(content_html)
+    return data
 
 
 def feed_item_to_row(
@@ -383,6 +620,9 @@ __all__ = [
     "FeedItemLike",
     "UidEntry",
     "build_detail_update",
+    "btv_column_url",
+    "is_btv_identifier",
+    "parse_btv_column",
     "feed_item_to_row",
     "fetch_detail",
     "html_to_markdown",

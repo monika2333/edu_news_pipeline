@@ -99,6 +99,21 @@ def _resolve_tencent(
     return name
 
 
+def _resolve_btime_column(session: Any, profile_url: str, *, timeout: float) -> str:
+    response = _request(
+        session,
+        profile_url,
+        timeout=timeout,
+        page_label="栏目页",
+    )
+    soup = BeautifulSoup(decode_response(response), "html.parser")
+    title = _name(soup.title.get_text(" ", strip=True) if soup.title else None)
+    name = _name(http_btime._strip_title_suffix(title or ""))
+    if name is None:
+        raise AccountNameUnavailable("栏目页里没有找到栏目名")
+    return name
+
+
 def _resolve_btime(
     normalized_identifier: str,
     profile_url: str,
@@ -106,6 +121,8 @@ def _resolve_btime(
     timeout: float,
 ) -> str:
     session = http_btime._session()
+    if http_btime.is_btv_identifier(normalized_identifier):
+        return _resolve_btime_column(session, profile_url, timeout=timeout)
     response = _request(
         session,
         http_btime.LIST_API_URL,

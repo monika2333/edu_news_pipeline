@@ -358,6 +358,12 @@ TENCENT_DETAIL_DELAY=0.5
 TENCENT_EXISTING_CONSECUTIVE_STOP=5
 
 # Btime / 北京时间与 Beijinghao / 北京号账号已迁入控制台设置页
+# 北京时间视频稿语音转写（SenseVoice-Small，只用 CPU），说明见下文「北京时间视频转写」
+BTIME_ASR_ENABLED=1
+ASR_SENSEVOICE_MODEL_DIR=
+ASR_NUM_THREADS=4
+BTIME_ASR_MAX_SECONDS=900
+BTIME_BTV_MAX_ITEMS_PER_RUN=30
 
 # Xinjinghao / 新京号账号已迁入控制台设置页
 
@@ -464,6 +470,32 @@ XJB_BASE_URL=https://epaper.bjnews.com.cn
 `BJWB_DATE` 为空时跟随 `paperindex.htm` 抓站点当前最新一期（不按「今天」拼日期：晚报当天的版通常下午才上线，按当天日期会在 00:00/08:00/12:00 三轮反复抓空，也兜不住 23:30 之后才上传的尾单）；历史补抓可临时设置为 `YYYYMMDD`。北京晚报同样由 `EduNews_Epapers` 任务抓取，在控制台「设置 → 数据源 → 电子报」打开开关后才生效（新来源默认关闭）。
 
 `XJB_DATE` 为空时跟随首页的 meta refresh 抓站点当前最新一期（新一期约前一天 23:30 上传）；每期只请求一次 `html/YYYY/YYYYMMDD/data.json` 拿到全部版面和稿件，再逐篇抓正文。指定的历史刊期不存在时站方 301 回首页，按「尚未上线」记一行跳过、不计失败。新京报同样默认关闭，在「设置 → 数据源 → 电子报」打开。
+
+### 北京时间视频转写
+
+北京时间来源在控制台「设置 → 账号」里除了作者 uid，还可以填 **BTV 电视栏目页**
+（如 `https://www.btime.com/btv/btvxw_bjnz` 北京您早、`https://www.btime.com/btv/btvxw_bjxm`
+北京新闻）。栏目按天取今天和昨天的全部片段；稿件来源统一记「北京时间」。
+
+视频稿（栏目片段和作者账号里的视频稿）页面上只有标题和简介，正文由语音转写生成：
+抓详情时下载 MP4、抽音轨、用 SenseVoice-Small 转成文字，接在页面已有正文之后，
+视频文件用完即删。部署步骤：
+
+1. `pip install -r requirements.txt`（新增 `sherpa-onnx`、`av`，Windows/Linux 都有现成 wheel，不需要显卡和系统 ffmpeg）。
+2. `python -m scripts.download_asr_model` 下载模型（约 230 MB，放到 `models/sensevoice`）；
+   访问 huggingface.co 慢时加 `--endpoint https://hf-mirror.com`。
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `BTIME_ASR_ENABLED` | `1` | 设 `0` 关闭转写，视频稿只保留页面文字 |
+| `ASR_SENSEVOICE_MODEL_DIR` | `models/sensevoice` | 模型目录（含 `model.int8.onnx`、`tokens.txt`） |
+| `ASR_NUM_THREADS` | `4` | 转写用的 CPU 线程数 |
+| `BTIME_ASR_MAX_SECONDS` | `900` | 超过这个时长（秒）的视频不转写，避免整期节目拖慢抓取 |
+| `BTIME_BTV_MAX_ITEMS_PER_RUN` | `30` | 每个栏目每轮最多取多少条新片段，剩下的下一轮接着取 |
+
+模型或依赖缺失时只记一条 warning，视频稿照常入库（只有页面文字）；单条转写失败同样不影响入库。
+实测：3 分半的片段约 25–30 秒（大头是下载约 80 MB 的视频，转写本身约 6 秒）；
+北京您早 + 北京新闻每天约 70 条、约 130 分钟视频，下载流量约 3 GB/天。
 
 ## Feishu 通知
 

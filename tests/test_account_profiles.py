@@ -145,6 +145,25 @@ def test_btime_name_uses_create_name_from_list_transport(
     }
 
 
+def test_btime_btv_column_name_comes_from_column_page_title(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _Session(
+        _Response(text="<html><head><title>北京您早_北京时间</title></head></html>")
+    )
+    monkeypatch.setattr(http_btime, "_session", lambda: session)
+
+    name = account_profiles.resolve_account_name(
+        "btime",
+        normalized_identifier="btv:btvxw_bjnz",
+        profile_url="https://www.btime.com/btv/btvxw_bjnz",
+        timeout=8,
+    )
+
+    assert name == "北京您早"
+    assert session.calls[0]["url"] == "https://www.btime.com/btv/btvxw_bjnz"
+
+
 def test_beijinghao_name_uses_column_page_title_transport(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

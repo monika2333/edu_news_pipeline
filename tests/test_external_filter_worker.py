@@ -73,6 +73,19 @@ def _retryable_request_error() -> LLMRequestError:
     )
 
 
+def _rate_limit_request_error() -> LLMRequestError:
+    return LLMRequestError(
+        operation="external_filter:internal_positive",
+        model="deepseek-v4-1-flash-1017",
+        status_code=429,
+        scope=LLM_SCOPE_SYSTEMATIC,
+        retryable=True,
+        endpoint_label="万博AI（实验室账号）",
+        provider_code="429",
+        provider_message="请求过于频繁，请稍后再试",
+    )
+
+
 def _record_alerts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
     alerts: list[dict[str, object]] = []
 
@@ -276,6 +289,38 @@ def test_batch_transient_and_plain_errors_still_count_failures() -> None:
         ("article-a", 2, False),
         ("article-b", 3, True),
     ]
+
+
+def test_batch_rate_limit_429_does_not_consume_article_failure_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 已到 2 次失败、再来一次就会淘汰的稿件：429 限流不得把它推向 external_filtered
+    candidates = [
+        _external_candidate(article_id="article-a", external_filter_fail_count=2),
+    ]
+    adapter = _BatchAdapter()
+    executor = _DummyExecutor({"article-a": _rate_limit_request_error()})
+    alerts = _record_alerts(monkeypatch)
+
+    with patch(
+        "src.workers.external_filter.as_completed", lambda futures: list(futures)
+    ):
+        processed, failed, filter_ready = external_filter._process_external_filter_batch(
+            adapter,
+            candidates,
+            executor,
+            {"internal_positive": 60},
+            max_retries=3,
+            remaining_limit=None,
+            prompts={"internal_positive": _prompt("internal_positive")},
+        )
+
+    assert (processed, failed, filter_ready) == (0, 1, 0)
+    # 不写失败计数 = 不改库：文章保持待处理，下一轮重试
+    assert adapter.failures == []
+    assert adapter.completed == []
+    # 限流几乎每轮都有，不占用本轮唯一那条系统性错误告警名额
+    assert alerts == []
 
 
 class _RunProcessNamespace:

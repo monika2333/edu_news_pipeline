@@ -39,6 +39,21 @@ def is_systematic_llm_error(exc: Exception) -> bool:
     return isinstance(exc, ENDPOINT_CONFIG_ERRORS)
 
 
+def is_rate_limit_llm_error(exc: Exception) -> bool:
+    """接入点 429 限流（请求层已按 Retry-After/退避重试过仍被拒）。
+
+    这是接入点侧的瞬时负载问题，与文章内容无关。把它计进文章的失败上限，
+    一波限流就会把稿件标成 ``external_filtered``（分数 NULL、不再导出）——
+    文章被「淘汰」的理由和它自己毫无关系。调用方据此跳过失败计数：只记日志、
+    文章保持待处理，下一轮自动重试。
+
+    真正的欠费走 :class:`LLMQuotaError`（见 ``is_systematic_llm_error``），
+    不会被这里当成限流吞掉；5xx/超时/网络异常仍按临时错误计入失败，
+    这条只豁免 429。"""
+
+    return isinstance(exc, LLMRequestError) and exc.status_code == 429
+
+
 class SystematicErrorAlert:
     """Send at most one LLM request-error alert per worker run.
 
@@ -96,5 +111,6 @@ def _send_request_alert(exc: Exception, *, operation: str, worker: str) -> None:
 __all__ = [
     "ENDPOINT_CONFIG_ERRORS",
     "SystematicErrorAlert",
+    "is_rate_limit_llm_error",
     "is_systematic_llm_error",
 ]

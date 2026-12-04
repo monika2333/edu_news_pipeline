@@ -22,6 +22,7 @@ from src.workers import (
 )
 from src.workers.llm_failures import (
     SystematicErrorAlert,
+    is_rate_limit_llm_error,
     is_systematic_llm_error,
 )
 
@@ -125,6 +126,18 @@ def _process_external_filter_batch(
                     exc,
                 )
                 session_alert.notify(exc)
+                continue
+            if is_rate_limit_llm_error(exc):
+                # 429 限流是接入点侧的瞬时负载问题，与文章内容无关：同样不占
+                # 文章的失败名额——否则一波限流就会把稿件误标 external_filtered
+                # （分数 NULL、不再导出）。文章保持待处理，下一轮自动重试。
+                # 只记日志、不占用本轮的系统性错误告警名额：限流几乎每轮都有，
+                # 每轮发一条告警只会变成噪音。
+                log_error(
+                    WORKER,
+                    f"{candidate.candidate_category.upper()} {candidate.article_id}",
+                    exc,
+                )
                 continue
             new_fail_count = candidate.external_filter_fail_count + 1
             adapter.process.mark_external_filter_failure(

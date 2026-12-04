@@ -8,6 +8,7 @@ from src.adapters.llm_chat import (
     LLMEndpointBlockedError,
     LLMQuotaError,
     LLMRequestError,
+    build_llm_request_error,
 )
 from src.adapters.llm_endpoint import LLMEndpointKeyMissingError
 from src.business_config import BusinessConfigError
@@ -89,6 +90,51 @@ def test_is_systematic_llm_error_rejects_article_and_transient_failures(
     error: Exception,
 ) -> None:
     assert llm_failures.is_systematic_llm_error(error) is False
+
+
+def _rate_limit_request_error() -> LLMRequestError:
+    return LLMRequestError(
+        operation="external_filter:internal_positive",
+        model="deepseek-v4-1-flash-1017",
+        status_code=429,
+        scope=LLM_SCOPE_SYSTEMATIC,
+        retryable=True,
+        endpoint_label="万博AI（实验室账号）",
+        provider_code="429",
+        provider_message="请求过于频繁，请稍后再试",
+    )
+
+
+def test_is_rate_limit_llm_error_only_matches_429() -> None:
+    assert llm_failures.is_rate_limit_llm_error(_rate_limit_request_error()) is True
+    # 5xx/超时仍按临时错误计入文章失败；额度错误另有 systematic 通道，不能被这里吞掉
+    assert llm_failures.is_rate_limit_llm_error(_retryable_request_error()) is False
+    assert llm_failures.is_rate_limit_llm_error(RuntimeError("boom")) is False
+    assert (
+        llm_failures.is_rate_limit_llm_error(
+            LLMQuotaError(
+                operation="summarize",
+                model="model-a",
+                status_code=429,
+                response_text="余额不足",
+            )
+        )
+        is False
+    )
+
+
+def test_rate_limit_error_is_recognized_from_real_gateway_body() -> None:
+    # 万博网关限流时返回的 JSON（不是 quota 文案）：构造出的就是可重试的
+    # LLMRequestError，external_filter 据此跳过文章失败计数
+    error = build_llm_request_error(
+        status_code=429,
+        response_text='{"code":429,"message":"请求过于频繁，请稍后再试"}',
+        operation="external_filter:internal_positive",
+        model="deepseek-v4-1-flash-1017",
+        endpoint_label="万博AI（实验室账号）",
+    )
+    assert error.retryable is True
+    assert llm_failures.is_rate_limit_llm_error(error) is True
 
 
 def test_systematic_error_alert_sends_at_most_once_per_run(

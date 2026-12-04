@@ -159,7 +159,7 @@ submitted_reports ──► submitted_report_items ──► 回链到 news_summ
 
 > **`news_summaries.is_beijing_related` / `sentiment_label` 从此只由流水线写入。** `geo-classify` 写 `is_beijing_related`、`enrich-summary` 写 `sentiment_label`；人工审阅页的换组不再改写这两个全局字段，只写工作区自己的分类覆盖值（见第三节）。库里已有的值可能混着 2026-11 之前人工换组的结果，**不做回填或还原**。人工工作区看到的「生效分类」= 本工作区覆盖值（若有）否则这两个全局值。
 
-`geo-classify`、`external-filter`、`summarize` 的 `*_fail_count` 只统计与该篇文章相关的失败。系统性 LLM 错误（不可重试的 4xx、额度/计费、请求发出前的配置类错误）与文章数据无关，**不写入这三个计数**，也不会触发达到上限后的状态变更（按北京放行 / 标 `external_filtered` / 标 `failed`）；文章保持原待处理状态，下一轮继续请求。`summarize` 的 `mark_attempt` 在提交请求前就把 `summary_fail_count` +1（同时用作认领），遇到系统性错误会退回这次预加（仅当行仍是 `summary_status = 'pending' AND status = 'pending'` 且计数 > 0），因此该字段最终仍反映真实的文章级失败次数。
+`geo-classify`、`external-filter`、`summarize` 的 `*_fail_count` 只统计与该篇文章相关的失败。系统性 LLM 错误（不可重试的 4xx、额度/计费、请求发出前的配置类错误）与文章数据无关，**不写入这三个计数**，也不会触发达到上限后的状态变更（按北京放行 / 标 `external_filtered` / 标 `failed`）；文章保持原待处理状态，下一轮继续请求。`external-filter` 另有一条同类例外：**429 限流**（请求层已按退避/`Retry-After` 重试过仍被拒）也不计入 `external_filter_fail_count`——限流是接入点侧的瞬时负载，计入会让一波限流把稿件误标 `external_filtered`（分数 NULL、不再导出）；这类失败只记日志，文章保持待处理。`summarize` 的 `mark_attempt` 在提交请求前就把 `summary_fail_count` +1（同时用作认领），遇到系统性错误会退回这次预加（仅当行仍是 `summary_status = 'pending' AND status = 'pending'` 且计数 > 0），因此该字段最终仍反映真实的文章级失败次数。
 
 `external-filter` 与 `geo-classify` 的提示词正文来自 `prompt_revisions`：控制台每次保存
 追加一个 revision，流水线启动时按 key 取最大 revision 并冻结到本轮运行；数据库里没有

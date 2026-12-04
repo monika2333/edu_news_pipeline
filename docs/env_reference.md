@@ -172,7 +172,7 @@ LLM_QUOTA_ALERT_STATE_PATH=logs/llm_quota_alert_state.json
 
 系统性错误不增加单篇文章的失败计数，也不触发任何「达到上限后」的处理（按北京放行 / 标 `external_filtered` / 标 `failed`），文章保持原来的待处理状态。同一轮里已提交的请求照常处理（成功的照常写库），步骤正常结束、后续步骤照跑；失败只体现在逐篇错误日志和 `log_summary` 的 `failed` 计数里。每个步骤每轮最多发一条请求错误告警。`summarize` 的尝试计数在提交请求前预加，遇到系统性错误时会退回这一次（见 `docs/data_flow.md`）。
 
-属于单篇文章超限的错误（400/413 且正文指向上下文/长度/体积）以及临时错误（408/429/5xx/网络）不告警，仍按各步骤原有的逐篇计数与兜底逻辑处理。
+属于单篇文章超限的错误（400/413 且正文指向上下文/长度/体积）以及临时错误（408/429/5xx/网络）不告警，仍按各步骤原有的逐篇计数与兜底逻辑处理。**唯一例外是 `external-filter` 的 429 限流**：它不占用文章的失败名额（不写 `external_filter_fail_count`），文章保持待处理等下一轮——否则一波限流就会把稿件误标 `external_filtered`（见 `docs/data_flow.md`）。
 
 ```env
 LLM_REQUEST_ALERT_ENABLED=true

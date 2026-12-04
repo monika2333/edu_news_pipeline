@@ -80,6 +80,19 @@ def _systematic_request_error() -> LLMRequestError:
     )
 
 
+def _rate_limit_request_error() -> LLMRequestError:
+    return LLMRequestError(
+        operation="summarize",
+        model="deepseek-v4-1-flash-1017",
+        status_code=429,
+        scope=LLM_SCOPE_SYSTEMATIC,
+        retryable=True,
+        endpoint_label="万博AI（实验室账号）",
+        provider_code="429",
+        provider_message="请求过于频繁，请稍后再试",
+    )
+
+
 def _record_alerts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
     alerts: list[dict[str, object]] = []
 
@@ -243,3 +256,50 @@ def test_run_swallows_request_alert_failure(monkeypatch) -> None:
 
     assert adapter.refunded == ["article-1"]
     assert adapter.failed == []
+
+
+def test_rate_limit_refunds_attempt_and_never_marks_failed(monkeypatch) -> None:
+    # 第三次尝试撞上 429：不得标 failed（否则限流就把稿件丢了），预加的计数退回
+    adapter = _RunAdapter([_row(fail_count=2)])
+    error = _rate_limit_request_error()
+    monkeypatch.setattr(summarize, "get_adapter", lambda: adapter)
+    monkeypatch.setattr(
+        summarize,
+        "summarise",
+        lambda article: (_ for _ in ()).throw(error),
+    )
+    alerts = _record_alerts(monkeypatch)
+
+    summarize.run(limit=1, concurrency=1)
+
+    assert adapter.refunded == ["article-1"]
+    assert adapter.counts == {"article-1": 2}
+    assert adapter.failed == []
+    # 整轮无一成功：发一条限流告警
+    assert len(alerts) == 1
+    assert alerts[0]["status_code"] == 429
+
+
+def test_rate_limit_with_some_success_does_not_alert(monkeypatch) -> None:
+    adapter = _RunAdapter([_row("article-0"), _row("article-1")])
+    error = _rate_limit_request_error()
+
+    calls: list[int] = []
+
+    def flaky(payload: dict[str, Any]) -> dict[str, str]:
+        # concurrency=1 时按顺序提交：第一篇成功，第二篇撞 429
+        calls.append(1)
+        if len(calls) == 2:
+            raise error
+        return {"summary": "摘要"}
+
+    monkeypatch.setattr(summarize, "get_adapter", lambda: adapter)
+    monkeypatch.setattr(summarize, "summarise", flaky)
+    alerts = _record_alerts(monkeypatch)
+
+    summarize.run(limit=2, concurrency=1)
+
+    assert adapter.refunded == ["article-1"]
+    assert adapter.failed == []
+    assert [item[0] for item in adapter.completed] == ["article-0"]
+    assert alerts == []

@@ -203,3 +203,69 @@ def test_systematic_error_alert_swallows_delivery_errors(
     alert.notify(BusinessConfigError("broken"))
 
     assert "LLM request alert failed: feishu down" in capsys.readouterr().out
+
+
+def _recording_alert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[llm_failures.SystematicErrorAlert, list[dict[str, object]]]:
+    alerts: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        llm_failures,
+        "notify_llm_request_alert",
+        lambda **kwargs: alerts.append(kwargs) or True,
+    )
+    alert = llm_failures.SystematicErrorAlert(
+        operation="external_filter",
+        worker="external_filter",
+    )
+    return alert, alerts
+
+
+def test_finish_run_alerts_once_when_every_request_was_rate_limited(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alert, alerts = _recording_alert(monkeypatch)
+
+    alert.record_rate_limit(_rate_limit_request_error())
+    alert.record_rate_limit(_rate_limit_request_error())
+    alert.finish_run(succeeded=0)
+    alert.finish_run(succeeded=0)
+
+    assert len(alerts) == 1
+    assert alerts[0]["status_code"] == 429
+    assert alerts[0]["provider_message"] == "请求过于频繁，请稍后再试"
+    assert "2 次请求被 429 限流" in str(alerts[0]["operation"])
+
+
+def test_finish_run_stays_quiet_when_some_requests_succeeded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alert, alerts = _recording_alert(monkeypatch)
+
+    alert.record_rate_limit(_rate_limit_request_error())
+    alert.finish_run(succeeded=1)
+
+    assert alerts == []
+
+
+def test_finish_run_without_rate_limits_does_not_alert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alert, alerts = _recording_alert(monkeypatch)
+
+    alert.finish_run(succeeded=0)
+
+    assert alerts == []
+
+
+def test_finish_run_does_not_repeat_after_systematic_alert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alert, alerts = _recording_alert(monkeypatch)
+
+    alert.notify(_systematic_request_error())
+    alert.record_rate_limit(_rate_limit_request_error())
+    alert.finish_run(succeeded=0)
+
+    assert len(alerts) == 1
+    assert alerts[0]["status_code"] == 400

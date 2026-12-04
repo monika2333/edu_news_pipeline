@@ -27,6 +27,7 @@ from src.workers import (
 )
 from src.workers.llm_failures import (
     SystematicErrorAlert,
+    is_rate_limit_llm_error,
     is_systematic_llm_error,
 )
 
@@ -48,6 +49,7 @@ class GateBatchResult:
     failures: int = 0
     fallbacks: int = 0
     systematic: int = 0
+    rate_limited: int = 0
 
 
 def _determine_route(
@@ -253,6 +255,15 @@ def _process_beijing_gate(
                 log_error(WORKER, candidate.article_id, exc)
                 session_alert.notify(exc)
                 continue
+            if is_rate_limit_llm_error(exc):
+                # 429 限流（请求层已退避重试过）与文章内容无关：不写失败计数，
+                # 更不能累计到上限后按「默认北京」放行——那会把京外稿错放进
+                # 京内组。文章保持待处理；不逐篇告警，整轮无一成功时由
+                # finish_run 提醒一次。
+                result.rate_limited += 1
+                log_error(WORKER, candidate.article_id, exc)
+                session_alert.record_rate_limit(exc)
+                continue
             result.failures += 1
             new_fail_count = candidate.beijing_gate_fail_count + 1
             if isinstance(exc, LLMRequestError) and exc.is_article:
@@ -355,6 +366,7 @@ def _process_gate_backlog(
         totals.failures += batch.failures
         totals.fallbacks += batch.fallbacks
         totals.systematic += batch.systematic
+        totals.rate_limited += batch.rate_limited
         if remaining is not None:
             remaining -= len(candidates)
     return totals
@@ -381,6 +393,7 @@ def run(limit: int = 500, *, concurrency: Optional[int] = None) -> None:
         prompts = load_active_prompts(adapter)
         rows = adapter.news_summaries.fetch_pending_routes(limit_value)
         local_stats = _route_locally(adapter, rows, beijing_keywords)
+        gate_alert = SystematicErrorAlert(operation="beijing_gate", worker=WORKER)
         with ContextPropagatingThreadPoolExecutor(max_workers=workers) as executor:
             gate = _process_gate_backlog(
                 adapter,
@@ -390,19 +403,18 @@ def run(limit: int = 500, *, concurrency: Optional[int] = None) -> None:
                 llm_retries=llm_retries,
                 max_failures=max_failures,
                 prompt_template=prompts["beijing_gate"].content,
-                alert=SystematicErrorAlert(
-                    operation="beijing_gate",
-                    worker=WORKER,
-                ),
+                alert=gate_alert,
             )
+        gate_alert.finish_run(succeeded=gate.confirmed + gate.rerouted)
         confirmed = gate.confirmed
         rerouted = gate.rerouted
         gate_failures = gate.failures
         fallbacks = gate.fallbacks
 
         systematic = gate.systematic
+        rate_limited = gate.rate_limited
         if not rows and not any(
-            (confirmed, rerouted, gate_failures, fallbacks, systematic)
+            (confirmed, rerouted, gate_failures, fallbacks, systematic, rate_limited)
         ):
             log_info(WORKER, "No pending geographic classifications found.")
         log_info(
@@ -410,13 +422,13 @@ def run(limit: int = 500, *, concurrency: Optional[int] = None) -> None:
             "result detail: "
             f"external={local_stats.routed_external} staged_gate={local_stats.staged_gate} "
             f"confirmed={confirmed} rerouted={rerouted} fallbacks={fallbacks} "
-            f"systematic={systematic}",
+            f"systematic={systematic} rate_limited={rate_limited}",
         )
         completed = local_stats.routed_external + confirmed + rerouted + fallbacks
         log_summary(
             WORKER,
             ok=completed,
-            failed=local_stats.failed + gate_failures + systematic,
+            failed=local_stats.failed + gate_failures + systematic + rate_limited,
             skipped=local_stats.skipped or None,
         )
 

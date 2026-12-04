@@ -17,6 +17,7 @@ from src.workers import (
 )
 from src.workers.llm_failures import (
     SystematicErrorAlert,
+    is_rate_limit_llm_error,
     is_systematic_llm_error,
 )
 
@@ -108,6 +109,14 @@ def _process_result(
             if alert is not None:
                 alert.notify(exc)
             return
+        if is_rate_limit_llm_error(exc):
+            # 429 限流（请求层已退避重试过）与文章内容无关：同样退回预加的
+            # 计数、不标 failed，文章保持待处理等下一轮。不逐篇告警，整轮
+            # 无一成功时由 finish_run 提醒一次。
+            adapter.news_summaries.refund_attempt(article_id)
+            if alert is not None:
+                alert.record_rate_limit(exc)
+            return
         if attempt_count >= MAX_RETRIES:
             adapter.news_summaries.mark_failed(article_id, message=str(exc))
 
@@ -181,6 +190,7 @@ def run(
                 if limit_value is not None and stats.success >= limit_value:
                     break
 
+        alert.finish_run(succeeded=stats.success)
         if stats.success:
             average = stats.summary_seconds / stats.success
             log_info(WORKER, f"LLM timing average: summary={average:.2f}s")

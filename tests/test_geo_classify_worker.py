@@ -70,6 +70,19 @@ def _article_request_error() -> LLMRequestError:
     )
 
 
+def _rate_limit_request_error() -> LLMRequestError:
+    return LLMRequestError(
+        operation="beijing_gate",
+        model="deepseek-v4-1-flash-1017",
+        status_code=429,
+        scope=LLM_SCOPE_SYSTEMATIC,
+        retryable=True,
+        endpoint_label="万博AI（实验室账号）",
+        provider_code="429",
+        provider_message="请求过于频繁，请稍后再试",
+    )
+
+
 _CONFIG_ERRORS = [
     LLMEndpointKeyMissingError(
         "Missing LLM API key for endpoint 'DeepSeek' (set LLM_DEEPSEEK_API_KEY)"
@@ -836,3 +849,63 @@ def test_process_beijing_gate_passes_prompt_template_to_model():
 
     assert executor.calls[0]["prompt_template"] == "GATE TEMPLATE"
     assert executor.calls[0]["retries"] == 1
+
+
+def test_process_beijing_gate_rate_limit_never_falls_back_to_beijing() -> None:
+    # 已失败 2 次、再计一次就会按「默认北京」放行的稿件：429 不得触发兜底
+    candidate = _beijing_gate_candidate(beijing_gate_fail_count=2)
+    adapter = _RecordingProcessAdapter()
+    executor = _DummyExecutor({candidate.article_id: _rate_limit_request_error()})
+
+    with patch("src.workers.geo_classify.as_completed", lambda futures: list(futures)):
+        result = geo_classify._process_beijing_gate(
+            adapter,
+            [candidate],
+            executor,
+            llm_retries=3,
+            max_failures=3,
+        )
+
+    assert (result.failures, result.fallbacks, result.rate_limited) == (0, 0, 1)
+    assert adapter.process.completed == []
+    assert adapter.process.failures == []
+
+
+def test_run_all_gate_requests_rate_limited_alerts_once(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    candidates = [
+        _beijing_gate_candidate(article_id=f"article-{index}") for index in range(3)
+    ]
+
+    adapter, alerts = _run_geo_classify(
+        monkeypatch, candidates, _rate_limit_request_error()
+    )
+
+    assert adapter.gate_updates == []
+    assert adapter.gate_failures == []
+    output = capsys.readouterr().out
+    assert "rate_limited=3" in output
+    assert len(alerts) == 1
+    assert alerts[0]["status_code"] == 429
+
+
+def test_run_partial_rate_limit_does_not_alert(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidates = [
+        _beijing_gate_candidate(article_id="article-a"),
+        _beijing_gate_candidate(article_id="article-b"),
+    ]
+
+    adapter, alerts = _run_geo_classify(
+        monkeypatch,
+        candidates,
+        _rate_limit_request_error(),
+        error_ids={"article-b"},
+    )
+
+    assert adapter.gate_updates == ["article-a"]
+    assert adapter.gate_failures == []
+    assert alerts == []

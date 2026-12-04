@@ -67,6 +67,38 @@ class SystematicErrorAlert:
         self.operation = operation
         self.worker = worker
         self.sent = False
+        self.rate_limited = 0
+        self._last_rate_limit: Optional[LLMRequestError] = None
+
+    def record_rate_limit(self, exc: Exception) -> None:
+        """记一次 429 限流：本身不告警，只留给 :meth:`finish_run` 判断。"""
+
+        if isinstance(exc, LLMRequestError):
+            self.rate_limited += 1
+            self._last_rate_limit = exc
+
+    def finish_run(self, *, succeeded: int) -> None:
+        """本轮收尾：一篇都没成功、且有请求被 429 拒绝时发一条告警。
+
+        429 不再占文章失败名额后，限流若持续不退，文章会一直停在待处理、
+        也不会再有任何告警——只能从「导出变少」里察觉。这里只在「整轮没有
+        任何成功」时才提醒，零星限流（同轮有成功）不打扰；跨轮的冷却仍由
+        飞书指纹状态文件负责，三个步骤撞上同一条 429 文案时共用一个冷却窗口。
+        本轮已经发过系统性错误告警时不再重复。
+        """
+
+        exc = self._last_rate_limit
+        if self.sent or exc is None or succeeded > 0:
+            return
+        self.sent = True
+        _send_request_alert(
+            exc,
+            operation=(
+                f"{self.operation}（本轮 {self.rate_limited} 次请求被 429 限流，"
+                "无一成功，文章保持待处理）"
+            ),
+            worker=self.worker,
+        )
 
     def notify(self, exc: Exception) -> None:
         # 额度错误已有独立的 LLMQuotaError 告警，不重复发，也不占用本轮的

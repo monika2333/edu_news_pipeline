@@ -450,3 +450,21 @@ def test_run_swallows_request_alert_failure(
         "article-2": 1,
     }
     assert adapter.failures == []
+
+
+def test_run_rate_limited_everywhere_keeps_articles_pending_and_alerts_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter, alerts = _run_external_filter(monkeypatch, _rate_limit_request_error())
+
+    # 同轮去重照样保证终止；限流不写失败计数
+    assert adapter.requests == {
+        "article-0": 1,
+        "article-1": 1,
+        "article-2": 1,
+    }
+    assert adapter.failures == []
+    assert adapter.completed == []
+    # 整轮无一成功：发一条限流告警，防止持续限流时静默卡住
+    assert len(alerts) == 1
+    assert alerts[0]["status_code"] == 429

@@ -35,6 +35,8 @@ BTV_DEFAULT_MAX_ITEMS_PER_RUN = 30
 VIDEO_NEWS_TYPE = 3
 SOURCE_NAME = "北京时间"
 ARTICLE_ID_PREFIX = "btime:"
+# 视频稿正文由语音转写补齐，转写段落前插这一行，让编辑和下游都能认出哪段不是原文。
+TRANSCRIPT_MARKER = "【视频转写】"
 CHINA_TZ = timezone(timedelta(hours=8))
 LOGGER = logging.getLogger(__name__)
 USER_AGENT = (
@@ -526,7 +528,8 @@ def _append_transcript(content_html: str, transcript: str) -> str:
     if not paragraphs:
         return content_html
     transcript_html = "".join(f"<p>{html.escape(paragraph)}</p>" for paragraph in paragraphs)
-    return f"{content_html}{transcript_html}"
+    # 编辑需要一眼看出哪一段不是原文而是机器转写，所以单独占一行加标记。
+    return f"{content_html}<p>{TRANSCRIPT_MARKER}</p>{transcript_html}"
 
 
 def _parse_detail_html(html_text: str, url: str) -> dict[str, Any]:

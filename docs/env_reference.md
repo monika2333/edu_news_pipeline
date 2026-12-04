@@ -479,11 +479,17 @@ XJB_BASE_URL=https://epaper.bjnews.com.cn
 
 视频稿（栏目片段和作者账号里的视频稿）页面上只有标题和简介，正文由语音转写生成：
 抓详情时下载 MP4、抽音轨、用 SenseVoice-Small 转成文字，接在页面已有正文之后，
-视频文件用完即删。部署步骤：
+视频文件用完即删。转写段落前会插一行 `【视频转写】` 标记，编辑和下游据此区分
+原文与机器转写。部署步骤：
 
 1. `pip install -r requirements.txt`（新增 `sherpa-onnx`、`av`，Windows/Linux 都有现成 wheel，不需要显卡和系统 ffmpeg）。
 2. `python -m scripts.download_asr_model` 下载模型（约 230 MB，放到 `models/sensevoice`）；
    访问 huggingface.co 慢时加 `--endpoint https://hf-mirror.com`。
+
+> 注意解释器：整点流水线计划任务（`EduNewsPipeline-Hourly`）走
+> `scripts/run_hourly_task.cmd` 里写死的**系统 Python**，不是仓库 `.venv`。
+> 新依赖必须装进那个解释器，只装 `.venv` 只对测试和手工运行生效——曾因此
+> 出现「模型已下好、日志仍是 `No module named 'av'`」。
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
@@ -494,6 +500,8 @@ XJB_BASE_URL=https://epaper.bjnews.com.cn
 | `BTIME_BTV_MAX_ITEMS_PER_RUN` | `30` | 每个栏目每轮最多取多少条新片段，剩下的下一轮接着取 |
 
 模型或依赖缺失时只记一条 warning，视频稿照常入库（只有页面文字）；单条转写失败同样不影响入库。
+下载的视频落在系统临时目录（`btime_asr_*.mp4`），转写结束即删；进程被强杀或断电时
+`finally` 跑不到，残留文件会在下次真正加载转写器时清理（超过 6 小时的才删）。
 实测：3 分半的片段约 25–30 秒（大头是下载约 80 MB 的视频，转写本身约 6 秒）；
 北京您早 + 北京新闻每天约 70 条、约 130 分钟视频，下载流量约 3 GB/天。
 

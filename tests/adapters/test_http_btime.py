@@ -467,7 +467,7 @@ def test_video_detail_body_is_the_transcript(monkeypatch: Any) -> None:
 
     data = http_btime.fetch_detail("https://item.btime.com/25bkpmi2psm7nt7b2f5utfh8449")
 
-    assert data["content_markdown"] == "第一句话。第二句话。"
+    assert data["content_markdown"] == "【视频转写】\n\n第一句话。第二句话。"
     assert transcriber.urls == ["https://mp4.v.btime.com/vod/clip.mp4?time=1&sign=x"]
     play_call = session.calls[1]
     assert play_call["params"] == {"os_type": "h5", "id": "25bkpmi2psm7nt7b2f5utfh8449"}
@@ -483,7 +483,29 @@ def test_video_transcript_follows_embedded_text(monkeypatch: Any) -> None:
 
     data = http_btime.fetch_detail("https://item.btime.com/40kud0l2r4r8b5q870cf6p21lvv")
 
-    assert data["content_markdown"].split("\n\n") == ["第一段正文，含 & 符号。", "第二段正文。", "转写内容。"]
+    assert data["content_markdown"].split("\n\n") == [
+        "第一段正文，含 & 符号。",
+        "第二段正文。",
+        "【视频转写】",
+        "转写内容。",
+    ]
+
+
+def test_transcript_marker_appears_once_before_all_paragraphs(monkeypatch: Any) -> None:
+    long_transcript = "这是一句十个字的话。" * 40
+    monkeypatch.setattr(http_btime, "_session", lambda: DetailSession(CLIP_PAGE_HTML))
+    monkeypatch.setattr(
+        http_btime.asr_sensevoice,
+        "get_transcriber",
+        lambda: FakeTranscriber(long_transcript),
+    )
+
+    data = http_btime.fetch_detail("https://item.btime.com/25bkpmi2psm7nt7b2f5utfh8449")
+
+    paragraphs = data["content_markdown"].split("\n\n")
+    assert paragraphs[0] == "【视频转写】"
+    assert len(paragraphs) > 2
+    assert data["content_markdown"].count("【视频转写】") == 1
 
 
 def test_video_detail_without_transcriber_keeps_page_text(monkeypatch: Any) -> None:
@@ -494,6 +516,7 @@ def test_video_detail_without_transcriber_keeps_page_text(monkeypatch: Any) -> N
     data = http_btime.fetch_detail("https://item.btime.com/25bkpmi2psm7nt7b2f5utfh8449")
 
     assert data["content_markdown"] == http_btime._parse_detail_html(CLIP_PAGE_HTML, "x")["content_markdown"]
+    assert "【视频转写】" not in data["content_markdown"]
     assert len(session.calls) == 1
 
 
@@ -509,6 +532,7 @@ def test_video_transcription_failure_keeps_page_text(monkeypatch: Any) -> None:
 
     assert data["title"] == "北京六成多特殊学生在普通学校随班就读"
     assert "第一句话" not in data["content_markdown"]
+    assert "【视频转写】" not in data["content_markdown"]
 
 
 def test_overlong_video_is_not_transcribed(monkeypatch: Any) -> None:

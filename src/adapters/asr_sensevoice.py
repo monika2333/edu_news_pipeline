@@ -13,6 +13,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
@@ -35,6 +36,13 @@ CHUNK_MAX_SECONDS = 28.0
 SILENCE_FRAME_SECONDS = 0.1
 
 DOWNLOAD_CHUNK_BYTES = 1 << 20
+
+# 下载的视频只作为转写的一次性输入，转完即删。进程被强杀或断电时 finally
+# 跑不到，临时目录里会留下一个几十到几百 MB 的 mp4；下次真正加载转写器时
+# 清掉超过这个时长的残留（正在被其它进程占用的删不掉，留给下一轮）。
+DOWNLOAD_TEMP_PREFIX = "btime_asr_"
+DOWNLOAD_TEMP_SUFFIX = ".mp4"
+STALE_DOWNLOAD_SECONDS = 6 * 60 * 60
 
 
 class TranscriptionError(RuntimeError):
@@ -139,7 +147,10 @@ class Transcriber:
         """Download a video, decode its audio and return the transcript."""
 
         http = session or requests.Session()
-        fd, path = tempfile.mkstemp(prefix="btime_asr_", suffix=".mp4")
+        fd, path = tempfile.mkstemp(
+            prefix=DOWNLOAD_TEMP_PREFIX,
+            suffix=DOWNLOAD_TEMP_SUFFIX,
+        )
         try:
             with os.fdopen(fd, "wb") as handle:
                 try:
@@ -198,6 +209,38 @@ _TRANSCRIBER_LOADED = False
 _TRANSCRIBER_LOCK = threading.Lock()
 
 
+def cleanup_stale_downloads(
+    directory: Optional[Path] = None,
+    *,
+    max_age_seconds: int = STALE_DOWNLOAD_SECONDS,
+    now: Optional[float] = None,
+) -> int:
+    """Remove video downloads that a crashed run left behind; return the count.
+
+    Only files this module created (``btime_asr_*.mp4``) are considered, and only
+    when they are older than ``max_age_seconds``. Files still held by a running
+    process cannot be deleted on Windows; that is expected and logged, not raised.
+    """
+
+    target = Path(directory) if directory is not None else Path(tempfile.gettempdir())
+    cutoff = (time.time() if now is None else now) - max_age_seconds
+    try:
+        candidates = list(target.glob(f"{DOWNLOAD_TEMP_PREFIX}*{DOWNLOAD_TEMP_SUFFIX}"))
+    except OSError as exc:
+        LOGGER.warning("Could not scan %s for stale video downloads: %s", target, exc)
+        return 0
+
+    removed = 0
+    for path in candidates:
+        try:
+            if path.is_file() and path.stat().st_mtime < cutoff:
+                path.unlink()
+                removed += 1
+        except OSError as exc:
+            LOGGER.info("Could not remove stale video download %s: %s", path, exc)
+    return removed
+
+
 def _load_transcriber() -> Optional[Transcriber]:
     if not _env_flag("BTIME_ASR_ENABLED", True):
         LOGGER.info("Video transcription disabled by BTIME_ASR_ENABLED.")
@@ -218,6 +261,10 @@ def _load_transcriber() -> Optional[Transcriber]:
     except ImportError as exc:
         LOGGER.warning("Video transcription unavailable (%s); install sherpa-onnx and av.", exc)
         return None
+
+    removed = cleanup_stale_downloads()
+    if removed:
+        LOGGER.info("Removed %s stale video download(s) left by an earlier run.", removed)
 
     recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
         model=str(model_path),
@@ -262,6 +309,7 @@ __all__ = [
     "TOKENS_FILENAME",
     "Transcriber",
     "TranscriptionError",
+    "cleanup_stale_downloads",
     "decode_audio",
     "format_paragraphs",
     "get_transcriber",

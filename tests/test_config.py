@@ -81,7 +81,11 @@ LLM_ENV_KEYS = (
 
 @pytest.fixture
 def clean_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    for key in LLM_ENV_KEYS:
+    # 并发量不是 LLM_* 前缀，但它同样是 get_settings 读的环境变量：本机
+    # .env.local 里设了 CONCURRENCY=25 之后，下面「默认值」断言会跟着红
+    # （2026-12-04 实测，本机全量用例的唯一失败）。测试要的是代码默认值，
+    # 必须把它一起清掉，否则又变成「只在没配 .env.local 的机器上绿」。
+    for key in (*LLM_ENV_KEYS, "CONCURRENCY", "SUMMARY_CONCURRENCY"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(config, "_ENV_LOADED", True)
     config.get_settings.cache_clear()

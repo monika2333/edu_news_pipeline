@@ -1229,3 +1229,38 @@ def test_duty_scope_param_not_forwarded_to_duty_workspace() -> None:
     # dutyCandidateBackendParams 是值班请求的参数白名单：值班编辑没有这个开关，
     # 新参数加进白名单只会让不存在的 UI 状态泄漏到值班接口
     assert "duty_unprocessed_only" not in workspace
+
+
+def test_archive_export_shows_loading_state_while_running() -> None:
+    source = _strip_js_comments(Path(EXPORT_JS).read_text(encoding="utf-8"))
+    css = Path(EXPORT_CSS).read_text(encoding="utf-8")
+
+    # 导出要等较久：点击后弹窗按钮与页面入口按钮都进入加载态（禁用 + 「导出中…」），
+    # 防止用户以为没点上而重复点击；结束后恢复，成功另给完成提示
+    busy_body = source.split("function setArchiveExportBusy(busy)", maxsplit=1)[1].split(
+        "async function runArchiveExport()", maxsplit=1
+    )[0]
+    assert "els.exportBtn, els.openBtn" in busy_body
+    assert "'导出中…'" in busy_body
+    assert "archive-export-loading" in busy_body
+    assert "aria-busy" in busy_body
+    assert ".archive-export-loading::before" in css
+
+    run_body = source.split("async function runArchiveExport()", maxsplit=1)[1].split(
+        "function openArchiveExportModal()", maxsplit=1
+    )[0]
+    assert "if (archiveExportState.busy) return;" in run_body
+    assert "setArchiveExportBusy(true)" in run_body
+    finally_body = run_body.split("} finally {", maxsplit=1)[1]
+    assert "setArchiveExportBusy(false)" in finally_body
+    assert "toast('导出完成" in finally_body
+
+    # 导出进行中预览结果不得覆盖进度文案，重开弹窗也不重置加载态
+    preview_body = source.split(
+        "async function refreshArchiveExportPreview()", maxsplit=1
+    )[1].split("function scheduleArchiveExportPreview", maxsplit=1)[0]
+    assert "if (archiveExportState.busy) return;" in preview_body
+    open_body = source.split("function openArchiveExportModal()", maxsplit=1)[1].split(
+        "function closeArchiveExportModal()", maxsplit=1
+    )[0]
+    assert "if (archiveExportState.busy) return;" in open_body

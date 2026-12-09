@@ -64,3 +64,38 @@
     font-size: 13px;
     color: var(--text-secondary);
 }
+
+/* 导出进行中的按钮加载态（export.js 的 setArchiveExportBusy）：
+   弹窗内导出按钮与页面入口按钮共用；文字前加一个转圈，颜色跟随按钮文字色 */
+.archive-export-loading {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: progress;
+}
+
+.archive-export-loading::before {
+    content: "";
+    width: 12px;
+    height: 12px;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: archive-export-spin 0.8s linear infinite;
+}
+
+.btn.archive-export-loading:disabled {
+    cursor: progress;
+}
+
+@keyframes archive-export-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .archive-export-loading::before {
+        animation-duration: 2.4s;
+    }
+}

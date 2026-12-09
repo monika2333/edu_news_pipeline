@@ -14,6 +14,7 @@ const archiveExportState = {
 };
 
 const ARCHIVE_EXPORT_PREVIEW_DEBOUNCE_MS = 300;
+const ARCHIVE_EXPORT_BUSY_HINT = '正在生成导出文件，数据较多时需要一些时间，请稍候…';
 
 function getArchiveExportEls() {
     return {
@@ -24,7 +25,8 @@ function getArchiveExportEls() {
         types: document.getElementById('archive-export-types'),
         hint: document.getElementById('archive-export-hint'),
         cancelBtn: document.getElementById('archive-export-cancel'),
-        exportBtn: document.getElementById('archive-export-submit')
+        exportBtn: document.getElementById('archive-export-submit'),
+        openBtn: document.getElementById('archive-export-open')
     };
 }
 
@@ -55,6 +57,8 @@ function buildArchiveExportParams() {
 
 async function refreshArchiveExportPreview() {
     const els = getArchiveExportEls();
+    // 导出进行中提示区显示进度文案，不让预览结果覆盖；结束后会重新拉一次预览
+    if (archiveExportState.busy) return;
     // 一个报别都没勾时不发请求，本地直接进入禁用态
     if (!selectedArchiveExportTypes().length) {
         els.hint.textContent = '请至少选择一个报别';
@@ -63,7 +67,7 @@ async function refreshArchiveExportPreview() {
     }
     try {
         const data = await api(`/export/preview?${buildArchiveExportParams().toString()}`);
-        if (!archiveExportState.open) return;
+        if (!archiveExportState.open || archiveExportState.busy) return;
         const itemCount = Number(data.item_count) || 0;
         const maxRows = Number(data.max_rows) || 0;
         if (itemCount === 0) {
@@ -77,7 +81,7 @@ async function refreshArchiveExportPreview() {
             els.exportBtn.disabled = archiveExportState.busy;
         }
     } catch (error) {
-        if (!archiveExportState.open) return;
+        if (!archiveExportState.open || archiveExportState.busy) return;
         // 预览失败不阻断导出：提示区留空、按钮保持可用，真超限由后端 422 兜底
         els.hint.textContent = '';
         els.exportBtn.disabled = archiveExportState.busy;
@@ -121,14 +125,41 @@ function archiveExportFilename(response) {
     return archiveExportFallbackFilename();
 }
 
+// 导出接口生成大文件要等较久，期间界面必须有反馈，否则用户以为没点上会反复点：
+// 弹窗内导出按钮与页面入口按钮同时进入加载态（禁用 + 转圈 + 「导出中…」），
+// 关掉弹窗也能从入口按钮看出导出仍在进行；按钮原文案记在 dataset 上用于恢复
+function setArchiveExportBusy(busy) {
+    const els = getArchiveExportEls();
+    archiveExportState.busy = busy;
+    [els.exportBtn, els.openBtn].forEach(btn => {
+        if (!btn) return;
+        if (busy) {
+            if (btn.dataset.idleLabel === undefined) btn.dataset.idleLabel = btn.textContent;
+            btn.textContent = '导出中…';
+            btn.classList.add('archive-export-loading');
+            btn.setAttribute('aria-busy', 'true');
+            btn.disabled = true;
+        } else {
+            if (btn.dataset.idleLabel !== undefined) {
+                btn.textContent = btn.dataset.idleLabel;
+                delete btn.dataset.idleLabel;
+            }
+            btn.classList.remove('archive-export-loading');
+            btn.removeAttribute('aria-busy');
+            btn.disabled = false;
+        }
+    });
+    if (busy) els.hint.textContent = ARCHIVE_EXPORT_BUSY_HINT;
+}
+
 // 不用 api()（它会 response.json() 拿不到二进制），也不用 window.location /
 // <a href> 直指接口：出错时接口返回 JSON，直接导航会把 JSON 甩到浏览器窗口、
 // 把用户从存档页面冲走。错误提示仍走 toast()，与页面其他部分一致
 async function runArchiveExport() {
     const els = getArchiveExportEls();
     if (archiveExportState.busy) return;
-    archiveExportState.busy = true;
-    els.exportBtn.disabled = true;
+    setArchiveExportBusy(true);
+    let succeeded = false;
     try {
         const response = await window.fetch(
             `/api/submission-archive/export?${buildArchiveExportParams().toString()}`
@@ -147,11 +178,19 @@ async function runArchiveExport() {
         link.click();
         link.remove();
         URL.revokeObjectURL(objectUrl);
+        succeeded = true;
     } catch (error) {
         toast('导出失败，请稍后重试', 'error');
     } finally {
-        archiveExportState.busy = false;
-        els.exportBtn.disabled = false;
+        setArchiveExportBusy(false);
+        if (succeeded) {
+            toast('导出完成，文件已开始下载');
+            if (archiveExportState.open) closeArchiveExportModal();
+        } else if (archiveExportState.open) {
+            // 失败时弹窗留着方便重试，提示区恢复为范围预览
+            els.hint.textContent = '';
+            refreshArchiveExportPreview();
+        }
     }
 }
 
@@ -161,6 +200,8 @@ function openArchiveExportModal() {
     archiveExportState.open = true;
     els.modal.classList.add('active');
     els.modal.setAttribute('aria-hidden', 'false');
+    // 导出进行中重新打开弹窗：保持加载态与进度文案，不重置按钮
+    if (archiveExportState.busy) return;
     els.exportBtn.disabled = false;
     refreshArchiveExportPreview();
 }
@@ -181,8 +222,7 @@ function initExportModal() {
     const els = getArchiveExportEls();
     if (!els.modal) return;
     renderArchiveExportTypes(els.types);
-    document.getElementById('archive-export-open')
-        ?.addEventListener('click', openArchiveExportModal);
+    els.openBtn?.addEventListener('click', openArchiveExportModal);
     els.closeBtn.addEventListener('click', closeArchiveExportModal);
     els.cancelBtn.addEventListener('click', closeArchiveExportModal);
     els.exportBtn.addEventListener('click', runArchiveExport);

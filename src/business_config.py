@@ -98,6 +98,12 @@ SOURCE_CATALOG = (
     # 北京晚报与北京日报同属 bjrbdzb 数字报平台，站点前缀不同（/bjwb/）；
     # 默认不在 epaper_sources 种子里，部署后在设置页「电子报」手动打开。
     SourceDefinition("bjwb", "北京晚报", epaper=True, aliases=("beijingwanbao",)),
+    # 北京日报客户端「看报」页的另外三份电子报，与北京晚报同一数字报平台
+    # （http_bjd_epapers）。北京商报稿件来源与官网频道 bbtnews 同为「北京商报」。
+    # 默认不启用，在设置页「电子报」打开。
+    SourceDefinition("bjsb", "北京商报", epaper=True),
+    SourceDefinition("bjqn", "北京青年报", epaper=True),
+    SourceDefinition("fzxb", "北京城市副中心报", epaper=True),
     SourceDefinition(
         "ldwb",
         "劳动午报",

@@ -171,6 +171,7 @@ def run_adapter(monkeypatch: pytest.MonkeyPatch) -> object:
     # 注册表测试只验证接线，必须在这里桩掉，否则会打真实站点
     monkeypatch.setattr(crawl_sources, "bjrb_list_issue_items", lambda **_kwargs: [])
     monkeypatch.setattr(crawl_sources, "bjwb_list_issue_items", lambda **_kwargs: [])
+    monkeypatch.setattr(crawl_sources, "bjd_epaper_list_issue_items", lambda *_args, **_kwargs: [])
     monkeypatch.setattr(crawl_sources, "xjb_list_issue_items", lambda **_kwargs: [])
     monkeypatch.setenv("TOUTIAO_SHOW_BROWSER", "yes")
     monkeypatch.setenv("TOUTIAO_FETCH_TIMEOUT", "21")
@@ -190,6 +191,12 @@ def run_adapter(monkeypatch: pytest.MonkeyPatch) -> object:
     monkeypatch.setenv("BJRB_DELAY", "0.45")
     monkeypatch.setenv("BJWB_TIMEOUT", "14.5")
     monkeypatch.setenv("BJWB_DELAY", "0.45")
+    monkeypatch.setenv("BJSB_TIMEOUT", "14.5")
+    monkeypatch.setenv("BJSB_DELAY", "0.45")
+    monkeypatch.setenv("BJQN_TIMEOUT", "14.5")
+    monkeypatch.setenv("BJQN_DELAY", "0.45")
+    monkeypatch.setenv("FZXB_TIMEOUT", "14.5")
+    monkeypatch.setenv("FZXB_DELAY", "0.45")
     monkeypatch.setenv("XJB_TIMEOUT", "14.5")
     monkeypatch.setenv("XJB_DELAY", "0.55")
     monkeypatch.setenv("ZGJSB_TIMEOUT", "14.5")
@@ -255,6 +262,9 @@ def _patch_linked_callbacks(monkeypatch: pytest.MonkeyPatch) -> None:
         ("xinjinghao", "xinjinghao", "Xinjinghao", {"details_in_list": True}),
         ("bjrb", "bjrb", "Beijing Daily", {"load_existing_ids": False, "count_prepare_errors": True, "missing_ids_fallback": "all", "detail_delay": 0.45}),
         ("bjwb", "bjwb", "Beijing Evening News", {"load_existing_ids": False, "count_prepare_errors": True, "missing_ids_fallback": "all", "detail_delay": 0.45}),
+        ("bjsb", "bjsb", "Beijing Business Today", {"load_existing_ids": False, "count_prepare_errors": True, "missing_ids_fallback": "all", "detail_delay": 0.45}),
+        ("bjqn", "bjqn", "Beijing Youth Daily", {"load_existing_ids": False, "count_prepare_errors": True, "missing_ids_fallback": "all", "detail_delay": 0.45}),
+        ("fzxb", "fzxb", "Beijing Sub-center News", {"load_existing_ids": False, "count_prepare_errors": True, "missing_ids_fallback": "all", "detail_delay": 0.45}),
         ("zgjsb", "zgjsb", "China Teacher", {"load_existing_ids": False, "count_prepare_errors": True, "missing_ids_fallback": "all", "detail_delay": 0.35}),
         ("xjb", "xjb", "Beijing News Epaper", {"load_existing_ids": False, "count_prepare_errors": True, "missing_ids_fallback": "all", "detail_delay": 0.55}),
         ("btime", "btime", "Btime", {"count_feed_errors": False}),
@@ -330,6 +340,9 @@ def test_every_dispatch_key_preserves_source_flow_strategy_and_callbacks(
         ("xinjinghao", "_run_xinjinghao_flow", {"pages": 3}, None),
         ("bjrb", "_run_bjrb_flow", {"timeout_value": 14.5, "delay_value": 0.45}, None),
         ("bjwb", "_run_bjwb_flow", {"timeout_value": 14.5, "delay_value": 0.45}, None),
+        ("bjsb", "_run_bjd_epaper_flow", {"paper_key": "bjsb", "timeout_value": 14.5, "delay_value": 0.45}, None),
+        ("bjqn", "_run_bjd_epaper_flow", {"paper_key": "bjqn", "timeout_value": 14.5, "delay_value": 0.45}, None),
+        ("fzxb", "_run_bjd_epaper_flow", {"paper_key": "fzxb", "timeout_value": 14.5, "delay_value": 0.45}, None),
         ("zgjsb", "_run_zgjsb_flow", {"timeout_value": 14.5, "delay_value": 0.35}, None),
         ("xjb", "_run_xjb_flow", {"timeout_value": 14.5, "delay_value": 0.55}, None),
         ("btime", "_run_registered_linked_page_flow", {"pages": 3}, "btime"),

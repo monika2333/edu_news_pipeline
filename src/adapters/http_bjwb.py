@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 import re
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Optional
 from urllib.parse import urljoin, urlsplit, urlunsplit
@@ -61,6 +62,31 @@ class BjwbIssueNotPublished(RuntimeError):
     """
 
 
+@dataclass(frozen=True)
+class PaperindexEpaper:
+    """北京日报报业数字报平台上「跟随 paperindex.htm 抓最新一期」的一份报纸。
+
+    北京晚报（bjrbdzb）与北京商报（bjsbdzb）共用这套刊期定位与容错口径，
+    各自只差站点前缀、来源名和环境变量前缀；新增同平台报纸时加一份配置，
+    不要再复制一遍流程代码。
+    """
+
+    source_key: str
+    source_name: str
+    default_base_url: str
+    env_prefix: str
+    not_published: type[RuntimeError]
+
+
+BJWB_PAPER = PaperindexEpaper(
+    source_key=SOURCE_KEY,
+    source_name=SOURCE_NAME,
+    default_base_url=BASE_URL,
+    env_prefix="BJWB",
+    not_published=BjwbIssueNotPublished,
+)
+
+
 def _env_float(name: str, default: float) -> float:
     value = os.getenv(name)
     if value is None:
@@ -71,60 +97,77 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-def _resolve_base_url(base_url: Optional[str]) -> str:
-    return (base_url or os.getenv("BJWB_BASE_URL") or BASE_URL).rstrip("/")
+def _resolve_base_url(base_url: Optional[str], paper: PaperindexEpaper = BJWB_PAPER) -> str:
+    return (
+        base_url or os.getenv(f"{paper.env_prefix}_BASE_URL") or paper.default_base_url
+    ).rstrip("/")
 
 
-def _resolve_timeout(timeout: Optional[float]) -> float:
+def _resolve_timeout(timeout: Optional[float], paper: PaperindexEpaper = BJWB_PAPER) -> float:
     return (
         float(timeout)
         if timeout is not None
-        else _env_float("BJWB_TIMEOUT", DEFAULT_TIMEOUT)
+        else _env_float(f"{paper.env_prefix}_TIMEOUT", DEFAULT_TIMEOUT)
     )
 
 
-def resolve_issue_date(value: Optional[str] = None) -> Optional[str]:
-    """``BJWB_DATE`` / 参数给定某期时抓该期；都为空时返回 None（跟随刊期索引抓最新一期）。"""
+def resolve_issue_date(
+    value: Optional[str] = None,
+    *,
+    paper: PaperindexEpaper = BJWB_PAPER,
+) -> Optional[str]:
+    """``<PREFIX>_DATE`` / 参数给定某期时抓该期；都为空时返回 None（跟随刊期索引抓最新一期）。"""
 
-    raw = (value or os.getenv("BJWB_DATE") or "").strip()
+    env_name = f"{paper.env_prefix}_DATE"
+    raw = (value or os.getenv(env_name) or "").strip()
     if not raw:
         return None
     if not re.fullmatch(r"\d{8}", raw):
-        raise ValueError("BJWB_DATE must use YYYYMMDD format")
+        raise ValueError(f"{env_name} must use YYYYMMDD format")
     datetime.strptime(raw, "%Y%m%d")
     return raw
 
 
-def _paperindex_url(*, base_url: Optional[str] = None) -> str:
-    return f"{_resolve_base_url(base_url)}/paperindex.htm"
+def _paperindex_url(*, base_url: Optional[str] = None, paper: PaperindexEpaper = BJWB_PAPER) -> str:
+    return f"{_resolve_base_url(base_url, paper)}/paperindex.htm"
 
 
-def _issue_index_url(issue_date: str, *, base_url: Optional[str] = None) -> str:
-    root = _resolve_base_url(base_url)
+def _issue_index_url(
+    issue_date: str,
+    *,
+    base_url: Optional[str] = None,
+    paper: PaperindexEpaper = BJWB_PAPER,
+) -> str:
+    root = _resolve_base_url(base_url, paper)
     return f"{root}/mobile/{issue_date[:4]}/{issue_date}/{issue_date}_m.html"
 
 
-def parse_paperindex_target(html_text: str) -> str:
+def parse_paperindex_target(html_text: str, *, paper: PaperindexEpaper = BJWB_PAPER) -> str:
     """``paperindex.htm`` 是纯跳转页，取出它 ``location.href`` 指向的最新一期地址。"""
 
     match = LOCATION_HREF_PATTERN.search(html_text or "")
     if not match:
-        raise RuntimeError("北京晚报刊期索引里没有 location.href 跳转目标")
+        raise RuntimeError(f"{paper.source_name}刊期索引里没有 location.href 跳转目标")
     return match.group(1)
 
 
-def issue_url_from_paperindex(html_text: str, index_url: str) -> str:
+def issue_url_from_paperindex(
+    html_text: str,
+    index_url: str,
+    *,
+    paper: PaperindexEpaper = BJWB_PAPER,
+) -> str:
     """解析跳转目标为绝对地址，并去掉 ``?v=<时间戳>`` 形式的缓存参数。"""
 
-    target = parse_paperindex_target(html_text)
+    target = parse_paperindex_target(html_text, paper=paper)
     parts = urlsplit(urljoin(index_url, target))
     return urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
 
 
-def issue_date_from_url(issue_url: str) -> str:
+def issue_date_from_url(issue_url: str, *, paper: PaperindexEpaper = BJWB_PAPER) -> str:
     match = ISSUE_DATE_PATTERN.search(issue_url or "")
     if not match:
-        raise RuntimeError(f"无法从北京晚报刊期地址解析出日期：{issue_url}")
+        raise RuntimeError(f"无法从{paper.source_name}刊期地址解析出日期：{issue_url}")
     return match.group(2)
 
 
@@ -135,37 +178,40 @@ def list_issue_items(
     base_url: Optional[str] = None,
     timeout: Optional[float] = None,
     session: Optional[requests.Session] = None,
+    paper: PaperindexEpaper = BJWB_PAPER,
 ) -> list[BjwbIssueItem]:
-    timeout_s = _resolve_timeout(timeout)
+    timeout_s = _resolve_timeout(timeout, paper)
     sess = session or _create_session()
     created_session = session is None
     try:
-        date_value = resolve_issue_date(issue_date)
+        date_value = resolve_issue_date(issue_date, paper=paper)
         if date_value is None:
-            index_url = _paperindex_url(base_url=base_url)
+            index_url = _paperindex_url(base_url=base_url, paper=paper)
             index_html = _fetch_text(sess, index_url, timeout=timeout_s)
-            issue_url = issue_url_from_paperindex(index_html, index_url)
-            date_value = issue_date_from_url(issue_url)
+            issue_url = issue_url_from_paperindex(index_html, index_url, paper=paper)
+            date_value = issue_date_from_url(issue_url, paper=paper)
         else:
-            issue_url = _issue_index_url(date_value, base_url=base_url)
+            issue_url = _issue_index_url(date_value, base_url=base_url, paper=paper)
         try:
             html_text = _fetch_text(sess, issue_url, timeout=timeout_s)
         except requests.HTTPError as exc:
             # 刊期索引已指向该期但版面页 404：上传还没完成，按尚未上线处理
             if exc.response is not None and exc.response.status_code == 404:
-                raise BjwbIssueNotPublished(
-                    f"北京晚报 {date_value} 期尚未上线"
+                raise paper.not_published(
+                    f"{paper.source_name} {date_value} 期尚未上线"
                 ) from exc
             raise
         items = parse_issue_index(
             html_text,
             issue_url,
             date_value,
-            source_key=SOURCE_KEY,
+            source_key=paper.source_key,
         )
         if not items:
             # 刊期页拿得到却解析不出任何稿件 = 站点结构变了，属真实故障
-            raise RuntimeError(f"北京晚报 {date_value} 期页面未解析出稿件：{issue_url}")
+            raise RuntimeError(
+                f"{paper.source_name} {date_value} 期页面未解析出稿件：{issue_url}"
+            )
         if limit is not None and limit > 0:
             return items[:limit]
         return items
@@ -179,6 +225,7 @@ def fetch_article(
     *,
     timeout: Optional[float] = None,
     session: Optional[requests.Session] = None,
+    paper: PaperindexEpaper = BJWB_PAPER,
 ) -> BjwbArticle:
     """抓取正文；纯图片版没有文字正文时返回正文为空的文章（不算失败）。
 
@@ -187,7 +234,7 @@ def fetch_article(
     这些条目正文留空即可，不能当抓取失败反复重试。
     """
 
-    timeout_s = _resolve_timeout(timeout)
+    timeout_s = _resolve_timeout(timeout, paper)
     return _bjrb_fetch_article(
         item,
         timeout=timeout_s,
@@ -200,11 +247,12 @@ def article_to_feed_row(
     item: BjwbIssueItem,
     *,
     fetched_at: datetime,
+    paper: PaperindexEpaper = BJWB_PAPER,
 ) -> dict[str, Any]:
     return _bjrb_article_to_feed_row(
         item,
         fetched_at=fetched_at,
-        source_name=SOURCE_NAME,
+        source_name=paper.source_name,
     )
 
 
@@ -212,21 +260,24 @@ def article_to_detail_row(
     article: BjwbArticle,
     *,
     detail_fetched_at: datetime,
+    paper: PaperindexEpaper = BJWB_PAPER,
 ) -> dict[str, Any]:
     return _bjrb_article_to_detail_row(
         article,
         detail_fetched_at=detail_fetched_at,
-        source_name=SOURCE_NAME,
+        source_name=paper.source_name,
     )
 
 
 __all__ = [
     "BASE_URL",
+    "BJWB_PAPER",
     "BjwbArticle",
     "BjwbIssueItem",
     "BjwbIssueNotPublished",
     "DEFAULT_DELAY",
     "DEFAULT_TIMEOUT",
+    "PaperindexEpaper",
     "SOURCE_KEY",
     "SOURCE_NAME",
     "article_to_detail_row",

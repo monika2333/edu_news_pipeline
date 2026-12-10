@@ -52,6 +52,16 @@ from src.adapters.http_bjnews_epaper import (
     fetch_article as xjb_fetch_article,
     list_issue_items as xjb_list_issue_items,
 )
+from src.adapters.http_bjd_epapers import (
+    DEFAULT_DELAY as BJD_EPAPER_DEFAULT_DELAY,
+    DEFAULT_TIMEOUT as BJD_EPAPER_DEFAULT_TIMEOUT,
+    PAPERS as BJD_EPAPERS,
+    BjdEpaperIssueNotPublished,
+    article_to_detail_row as bjd_epaper_article_to_detail_row,
+    article_to_feed_row as bjd_epaper_article_to_feed_row,
+    fetch_article as bjd_epaper_fetch_article,
+    list_issue_items as bjd_epaper_list_issue_items,
+)
 from src.adapters.http_bjwb import (
     DEFAULT_DELAY as BJWB_DEFAULT_DELAY,
     DEFAULT_TIMEOUT as BJWB_DEFAULT_TIMEOUT,
@@ -1002,42 +1012,51 @@ def _run_bjrb_flow(
     )
 
 
-def _run_bjwb_flow(
+def _run_paperindex_epaper_flow(
     *,
     adapter: Any,
     keywords: Sequence[str],
     remaining_limit: Optional[int],
     timeout_value: float,
     delay_value: float,
+    source: str,
+    display_name: str,
+    list_issue_items: Callable[..., List[Any]],
+    fetch_article: Callable[..., Any],
+    article_to_feed_row: Callable[..., Dict[str, Any]],
+    article_to_detail_row: Callable[..., Dict[str, Any]],
+    not_published: Tuple[type, ...],
 ) -> CrawlStats:
+    """北京日报报业数字报平台上「跟随 paperindex 抓最新一期」的报纸（晚报、商报）。"""
+
     def prepare_feed(item: BjwbIssueItem, fetched_at: datetime) -> Tuple[str, Dict[str, Any]]:
         article_id = str(item.article_id or "").strip()
-        return article_id, bjwb_article_to_feed_row(item, fetched_at=fetched_at)
+        return article_id, article_to_feed_row(item, fetched_at=fetched_at)
 
     def fetch_detail_row(
         item: BjwbIssueItem,
         _article_id: str,
         detail_fetched_at: datetime,
     ) -> Dict[str, Any]:
-        article = bjwb_fetch_article(item, timeout=timeout_value)
-        return bjwb_article_to_detail_row(article, detail_fetched_at=detail_fetched_at)
+        article = fetch_article(item, timeout=timeout_value)
+        return article_to_detail_row(article, detail_fetched_at=detail_fetched_at)
 
     # 刊期索引指向的那一期还没上线时只记一行、正常结束，不进 failed_sources；
     # 网络错误、5xx 与页面解析失败仍照常抛出，由 run() 记进失败来源。
     try:
-        issue_items = bjwb_list_issue_items(
+        issue_items = list_issue_items(
             limit=remaining_limit,
             timeout=timeout_value,
         )
-    except BjwbIssueNotPublished as exc:
+    except not_published as exc:
         log_info(WORKER, str(exc))
         return _empty_stats()
 
     return _run_source_flow(
         adapter=adapter,
         flow=SourceFlow(
-            source="bjwb",
-            display_name="Beijing Evening News",
+            source=source,
+            display_name=display_name,
             list_items=lambda _limit, _existing: issue_items,
             prepare_feed=prepare_feed,
             fetch_detail=fetch_detail_row,
@@ -1048,6 +1067,68 @@ def _run_bjwb_flow(
         ),
         keywords=keywords,
         remaining_limit=remaining_limit,
+    )
+
+
+def _run_bjwb_flow(
+    *,
+    adapter: Any,
+    keywords: Sequence[str],
+    remaining_limit: Optional[int],
+    timeout_value: float,
+    delay_value: float,
+) -> CrawlStats:
+    return _run_paperindex_epaper_flow(
+        adapter=adapter,
+        keywords=keywords,
+        remaining_limit=remaining_limit,
+        timeout_value=timeout_value,
+        delay_value=delay_value,
+        source="bjwb",
+        display_name="Beijing Evening News",
+        list_issue_items=bjwb_list_issue_items,
+        fetch_article=bjwb_fetch_article,
+        article_to_feed_row=bjwb_article_to_feed_row,
+        article_to_detail_row=bjwb_article_to_detail_row,
+        not_published=(BjwbIssueNotPublished,),
+    )
+
+
+# 北京日报客户端「看报」页里的其余三份电子报（与北京晚报同平台同口径）。
+_BJD_EPAPER_DISPLAY_NAMES: Dict[str, str] = {
+    "bjsb": "Beijing Business Today",
+    "bjqn": "Beijing Youth Daily",
+    "fzxb": "Beijing Sub-center News",
+}
+
+
+def _run_bjd_epaper_flow(
+    *,
+    adapter: Any,
+    keywords: Sequence[str],
+    remaining_limit: Optional[int],
+    timeout_value: float,
+    delay_value: float,
+    paper_key: str,
+) -> CrawlStats:
+    paper = BJD_EPAPERS[paper_key]
+    return _run_paperindex_epaper_flow(
+        adapter=adapter,
+        keywords=keywords,
+        remaining_limit=remaining_limit,
+        timeout_value=timeout_value,
+        delay_value=delay_value,
+        source=paper.source_key,
+        display_name=_BJD_EPAPER_DISPLAY_NAMES[paper.source_key],
+        list_issue_items=lambda **kwargs: bjd_epaper_list_issue_items(paper, **kwargs),
+        fetch_article=lambda item, **kwargs: bjd_epaper_fetch_article(paper, item, **kwargs),
+        article_to_feed_row=lambda item, **kwargs: bjd_epaper_article_to_feed_row(
+            paper, item, **kwargs
+        ),
+        article_to_detail_row=lambda article, **kwargs: bjd_epaper_article_to_detail_row(
+            paper, article, **kwargs
+        ),
+        not_published=(BjdEpaperIssueNotPublished,),
     )
 
 
@@ -1274,6 +1355,19 @@ def _bjwb_runner_kwargs(_context: SourceRunContext) -> Dict[str, Any]:
     }
 
 
+def _bjd_epaper_runner_kwargs(paper_key: str) -> Callable[[SourceRunContext], Dict[str, Any]]:
+    prefix = BJD_EPAPERS[paper_key].env_prefix
+
+    def factory(_context: SourceRunContext) -> Dict[str, Any]:
+        return {
+            "paper_key": paper_key,
+            "timeout_value": _env_float(f"{prefix}_TIMEOUT", BJD_EPAPER_DEFAULT_TIMEOUT),
+            "delay_value": max(0.0, _env_float(f"{prefix}_DELAY", BJD_EPAPER_DEFAULT_DELAY)),
+        }
+
+    return factory
+
+
 def _xjb_runner_kwargs(_context: SourceRunContext) -> Dict[str, Any]:
     return {
         "timeout_value": _env_float("XJB_TIMEOUT", XJB_DEFAULT_TIMEOUT),
@@ -1330,6 +1424,18 @@ _SOURCE_REGISTRY: Dict[str, SourceRegistration] = {
         runner_name="_run_bjwb_flow",
         kwargs_factory=_bjwb_runner_kwargs,
         aliases=("beijingwanbao",),
+    ),
+    "bjsb": SourceRegistration(
+        runner_name="_run_bjd_epaper_flow",
+        kwargs_factory=_bjd_epaper_runner_kwargs("bjsb"),
+    ),
+    "bjqn": SourceRegistration(
+        runner_name="_run_bjd_epaper_flow",
+        kwargs_factory=_bjd_epaper_runner_kwargs("bjqn"),
+    ),
+    "fzxb": SourceRegistration(
+        runner_name="_run_bjd_epaper_flow",
+        kwargs_factory=_bjd_epaper_runner_kwargs("fzxb"),
     ),
     "xjb": SourceRegistration(
         runner_name="_run_xjb_flow",

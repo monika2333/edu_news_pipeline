@@ -315,7 +315,7 @@ SCORE_KEYWORD_BONUSES_PATH
 每小时抓取来源及其顺序已迁入控制台设置页。一次性流水线需要覆盖来源时，使用
 `python -m scripts.run_pipeline_once --sources ...` 或 `python -m src.cli.main crawl --sources ...`。
 
-当前支持的值：`toutiao`、`tencent`/`qq`、`chinanews`、`chinanews_xj`、`jyb`、`chinadaily`、`gmw`、`qianlong`、`xinhua`、`xinhua_edu`、`stdaily`、`bbtnews`、`laodongwubao`/`ldwb`、`bjrb`/`beijingdaily`、`bjwb`/`beijingwanbao`、`zgjsb`/`chinateacher`、`xjb`/`bjnews`、`btime`、`beijinghao`、`xinjinghao`。
+当前支持的值：`toutiao`、`tencent`/`qq`、`chinanews`、`chinanews_xj`、`jyb`、`chinadaily`、`gmw`、`qianlong`、`xinhua`、`xinhua_edu`、`stdaily`、`bbtnews`、`laodongwubao`/`ldwb`、`bjrb`/`beijingdaily`、`bjwb`/`beijingwanbao`、`bjsb`、`bjqn`、`fzxb`、`zgjsb`/`chinateacher`、`xjb`/`bjnews`、`btime`、`beijinghao`、`xinjinghao`。
 
 `xinhua_edu`（新华网教育频道）默认不在已保存的来源列表里，部署后在控制台
 「设置 → 数据源」手动启用；有噪音时可单独关闭，无需发版。
@@ -450,6 +450,24 @@ BJWB_TIMEOUT=20
 BJWB_DELAY=0.2
 BJWB_BASE_URL=https://bjrbdzb.bjd.com.cn/bjwb
 
+# 北京日报客户端「看报」页的另外三份电子报（与北京晚报同一数字报平台，含义同 BJWB_*）
+# 留空表示跟随 paperindex.htm 抓站点当前最新一期；历史补抓填某一期的日期（YYYYMMDD）
+# 北京商报 / BJSB
+BJSB_DATE=
+BJSB_TIMEOUT=20
+BJSB_DELAY=0.2
+BJSB_BASE_URL=https://bjsbdzb.bjd.com.cn/bjsb
+# 北京青年报 / BJQN
+BJQN_DATE=
+BJQN_TIMEOUT=20
+BJQN_DELAY=0.2
+BJQN_BASE_URL=https://bqbdzb.bjd.com.cn/bjqn
+# 北京城市副中心报 / FZXB
+FZXB_DATE=
+FZXB_TIMEOUT=20
+FZXB_DELAY=0.2
+FZXB_BASE_URL=https://bjrbdzb.bjd.com.cn/fzxb
+
 # China Teacher / ZGJSB（电子报来源，周报、每周三出刊）
 # 留空表示抓站点当前最新一期；历史补抓填某一期的日期（YYYYMMDD 或 YYYY-MM-DD）
 ZGJSB_DATE=
@@ -468,6 +486,8 @@ XJB_BASE_URL=https://epaper.bjnews.com.cn
 `BJRB_DATE` 为空时默认抓取当前北京时间日期；历史回补可临时设置为 `YYYYMMDD`。北京日报由 `EduNews_Epapers` 任务每天 08:00、12:00、16:00、20:00、00:00 统一抓取；当天这一期尚未上线时只记一行「北京日报 YYYYMMDD 期尚未上线」并跳过该来源，不计入抓取失败。本仓库不在开发机注册该定时任务。
 
 `BJWB_DATE` 为空时跟随 `paperindex.htm` 抓站点当前最新一期（不按「今天」拼日期：晚报当天的版通常下午才上线，按当天日期会在 00:00/08:00/12:00 三轮反复抓空，也兜不住 23:30 之后才上传的尾单）；历史补抓可临时设置为 `YYYYMMDD`。北京晚报同样由 `EduNews_Epapers` 任务抓取，在控制台「设置 → 数据源 → 电子报」打开开关后才生效（新来源默认关闭）。
+
+`BJSB_*` / `BJQN_*` / `FZXB_*` 与 `BJWB_*` 含义完全相同：北京日报客户端「看报」页（`mobile.bjd.com.cn/pages/paper?paper=<code>`）嵌的就是各报的 `paperindex.htm`，三份报纸复用北京晚报的刊期定位与纯图片版口径（`src/adapters/http_bjd_epapers.py`）。北京商报稿件来源写「北京商报」，与官网教育频道来源 `bbtnews` 同名、跨来源重复稿可接受。三者同样默认关闭，在「设置 → 数据源 → 电子报」打开。
 
 `XJB_DATE` 为空时跟随首页的 meta refresh 抓站点当前最新一期（新一期约前一天 23:30 上传）；每期只请求一次 `html/YYYY/YYYYMMDD/data.json` 拿到全部版面和稿件，再逐篇抓正文。指定的历史刊期不存在时站方 301 回首页，按「尚未上线」记一行跳过、不计失败。新京报同样默认关闭，在「设置 → 数据源 → 电子报」打开。
 

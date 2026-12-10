@@ -6,6 +6,7 @@ import pytest
 import requests
 
 from src.adapters.http_bjrb import BjrbArticle, BjrbIssueItem
+from src.adapters.http_bjd_epapers import BjdEpaperIssueNotPublished
 from src.adapters.http_bjwb import BjwbIssueNotPublished
 from src.business_config import (
     SOURCE_BY_KEY,
@@ -200,3 +201,74 @@ def test_bjwb_flow_keeps_image_only_article_with_empty_content(monkeypatch) -> N
     assert adapter.detail_rows is not None and len(adapter.detail_rows) == 1
     assert adapter.detail_rows[0]["content_markdown"] == ""
     assert adapter.filtered_rows is None
+
+
+
+@pytest.mark.parametrize(
+    ("key", "name"),
+    [("bjsb", "北京商报"), ("bjqn", "北京青年报"), ("fzxb", "北京城市副中心报")],
+)
+def test_bjd_epapers_are_epaper_sources(key: str, name: str) -> None:
+    definition = SOURCE_BY_KEY[key]
+
+    assert definition.display_name == name
+    assert definition.epaper is True
+    with pytest.raises(ValueError, match="电子报来源"):
+        validate_crawl_sources([key])
+    assert validate_epaper_sources([key]) == [key]
+
+
+@pytest.mark.parametrize(
+    ("key", "name"),
+    [("bjsb", "北京商报"), ("bjqn", "北京青年报"), ("fzxb", "北京城市副中心报")],
+)
+def test_bjd_epaper_flow_writes_rows_under_paper_name(monkeypatch, key: str, name: str) -> None:
+    item = _item(f"{key}:{key}2026121000101", "校园教育新闻")
+    seen_papers: list[str] = []
+
+    def fake_list(paper, *, limit=None, timeout=None):
+        seen_papers.append(paper.source_key)
+        return [item]
+
+    monkeypatch.setattr(crawl_sources, "bjd_epaper_list_issue_items", fake_list)
+    monkeypatch.setattr(
+        crawl_sources,
+        "bjd_epaper_fetch_article",
+        lambda paper, it, *, timeout=None: _article(it, "教育内容。"),
+    )
+    adapter = _DummyAdapter(missing_ids={item.article_id})
+
+    stats = crawl_sources._run_bjd_epaper_flow(
+        adapter=adapter,
+        keywords=["教育"],
+        remaining_limit=10,
+        timeout_value=5.0,
+        delay_value=0.0,
+        paper_key=key,
+    )
+
+    assert seen_papers == [key]
+    assert stats["ok"] == 1
+    assert adapter.feed_rows is not None
+    assert {row["source"] for row in adapter.feed_rows} == {name}
+    assert adapter.filtered_rows is not None
+    assert adapter.filtered_rows[0]["source"] == name
+
+
+def test_bjd_epaper_flow_skips_unpublished_issue_without_failure(monkeypatch, capsys) -> None:
+    def fake_list(paper, *, limit=None, timeout=None):
+        raise BjdEpaperIssueNotPublished("北京商报 20261211 期尚未上线")
+
+    monkeypatch.setattr(crawl_sources, "bjd_epaper_list_issue_items", fake_list)
+
+    stats = crawl_sources._run_bjd_epaper_flow(
+        adapter=_DummyAdapter(),
+        keywords=["教育"],
+        remaining_limit=10,
+        timeout_value=5.0,
+        delay_value=0.0,
+        paper_key="bjsb",
+    )
+
+    assert stats["consumed"] == 0
+    assert "北京商报 20261211 期尚未上线" in capsys.readouterr().out

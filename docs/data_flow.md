@@ -80,10 +80,10 @@ submitted_reports ──► submitted_report_items ──► 回链到 news_summ
 电子报里「当天这一期还没上线」不是故障：北京日报只抓当天刊期，00:00 那一轮几乎必然赶在
 当天电子版上线之前，抓取流程只记一行「北京日报 YYYYMMDD 期尚未上线」并跳过该来源，
 不计入失败来源；网络错误、5xx 与页面解析失败仍按真正的故障计入
-`pipeline_runs.artifacts.crawl_failed_sources`。北京晚报、劳动午报、中国教师报、新京报抓的是
-「站点当前最新一期」（北京晚报跟随 `paperindex.htm` 的跳转、新京报跟随首页 meta refresh
+`pipeline_runs.artifacts.crawl_failed_sources`。北京晚报（及同平台的北京商报、北京青年报、北京城市副中心报）、劳动午报、中国教师报、新京报抓的是
+「站点当前最新一期」（北京晚报等四家跟随 `paperindex.htm` 的跳转、新京报跟随首页 meta refresh
 后读该期 `data.json`、另外两家跟随各自的最新期入口），不存在这个问题；非出版日只是重复检查同一期，靠 `article_id` 幂等去重。
-北京晚报每期的纯图片版面（广告、电视节目预告、答案页等）没有文字正文，按纯文字流水线
+北京晚报（及同平台三家）每期的纯图片版面（广告、电视节目预告、答案页等）没有文字正文，按纯文字流水线
 的口径正文留空写入，不算抓取失败。
 
 **教育关键词闸门**：正文写入 `filtered_articles` 前，会对正文做大小写不敏感的

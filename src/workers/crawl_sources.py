@@ -542,8 +542,8 @@ def _run_source_flow(
             log_error(WORKER, f"{flow.source}_postgres_detail", exc)
             detail_rows = []
         else:
-            for row in detail_rows:
-                log_info(WORKER, f"{flow.source.upper()} DETAIL OK {row['article_id']}")
+            # 不逐条打印 DETAIL OK（2026-12-14 用户要求精简日志），只打一行条数。
+            log_info(WORKER, f"{flow.source} details saved: {len(detail_rows)}")
 
     stats["ok"] = len(detail_rows)
     _queue_filtered_rows(adapter, detail_rows, source=flow.source, keywords=keywords)

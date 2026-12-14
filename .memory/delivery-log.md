@@ -4,6 +4,7 @@
 
 | 日期 | 功能 | 合入 | archive |
 |---|---|---|---|---|
+| 2026-12-14 | crawl 日志精简：详情写库后不再逐条打印 `SOURCE DETAIL OK <id>`，改为每个来源一行 `<source> details saved: N`；出错行不变。用户要求，与流水并行日志安静模式同一思路。全量与上次相同（余 2 条 migration replay 需 dbmate） | 本次提交 | — |
 | 2026-12-14 | 修流水并行进度看板在 GBK 控制台崩溃：✓/✗ 改为 √/×，看板/汇总打印加编码兜底（写不出的字符替换、任何打印失败不让线程退出）。新增 GBK 控制台用例（旧代码下失败）；本地 Postgres 全量 2173 passed（余 2 条 migration replay 需 dbmate）；ruff 全绿 | 本次提交 | 坑记入 `pitfalls.md` |
 | 2026-12-14 | 按用户要求删掉流水线串行模式：去掉 `PIPELINE_STREAMING` 设置与 `run_pipeline_once` 里的分支，计划里连续两个及以上处理步骤一律流水并行；单步运行不受影响。删 1 条串行切换用例，`docs/env_reference.md` 同步 | 本次提交 | 拍板记入 `decisions.md` |
 | 2026-12-14 | 流水并行日志改为安静模式 + 进度看板：`src/workers/__init__.py` 新增 `quiet_stream_logging`（ContextVar，随 `ContextPropagatingThreadPoolExecutor` 传入各步及其内部线程池），期间 `log_info` 只放行 ERROR/WARNING/GATE EXHAUSTED/GATE FALLBACK，`log_error` 按步计数；`run_streaming_stages` 开头打步骤顺序，每 `PIPELINE_STREAM_PROGRESS_SECONDS`（默认 30）打 `[进度 HH:MM:SS] 去重 N ✓ | 打分 N | … | 出错 N`，结束打每步处理/出错/用时。新增 1 条用例；本地 Postgres 全量 2173 passed（余 2 条 migration replay 需 dbmate）；ruff 全绿 | 本次提交 | 拍板记入 `decisions.md` |

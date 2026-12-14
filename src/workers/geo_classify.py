@@ -23,6 +23,7 @@ from src.workers import (
     log_error,
     log_info,
     log_summary,
+    take_unseen,
     worker_session,
 )
 from src.workers.llm_failures import (
@@ -50,6 +51,7 @@ class GateBatchResult:
     fallbacks: int = 0
     systematic: int = 0
     rate_limited: int = 0
+    attempted: int = 0
 
 
 def _determine_route(
@@ -330,6 +332,7 @@ def _process_gate_backlog(
     max_failures: int,
     prompt_template: Optional[str] = None,
     alert: Optional[SystematicErrorAlert] = None,
+    attempted_article_ids: Optional[set[str]] = None,
 ) -> GateBatchResult:
     totals = GateBatchResult()
     session_alert = alert or SystematicErrorAlert(
@@ -337,21 +340,23 @@ def _process_gate_backlog(
         worker=WORKER,
     )
     remaining = limit
-    attempted_article_ids: set[str] = set()
+    # 流水并行时由调用方传入、跨批共享；串行时每次 run 新建。
+    attempted = attempted_article_ids if attempted_article_ids is not None else set()
     while remaining is None or remaining > 0:
         fetch_size = batch_size if remaining is None else min(batch_size, remaining)
+        # 多取已尝试过的条数，队首卡住的稿件不会挡住后面没尝试过的。
         fetched_candidates = adapter.process.fetch_beijing_gate_candidates(
-            fetch_size,
+            fetch_size + len(attempted),
             max_failures=max_failures,
         )
-        candidates = [
-            candidate
-            for candidate in fetched_candidates
-            if candidate.article_id not in attempted_article_ids
-        ]
+        candidates = take_unseen(
+            fetched_candidates,
+            attempted,
+            fetch_size,
+            key=lambda candidate: candidate.article_id,
+        )
         if not candidates:
             break
-        attempted_article_ids.update(candidate.article_id for candidate in candidates)
         batch = _process_beijing_gate(
             adapter,
             candidates,
@@ -367,16 +372,27 @@ def _process_gate_backlog(
         totals.fallbacks += batch.fallbacks
         totals.systematic += batch.systematic
         totals.rate_limited += batch.rate_limited
+        totals.attempted += len(candidates)
         if remaining is not None:
             remaining -= len(candidates)
     return totals
 
 
-def run(limit: int = 500, *, concurrency: Optional[int] = None) -> int:
+def run(
+    limit: int = 500,
+    *,
+    concurrency: Optional[int] = None,
+    seen_ids: Optional[set[str]] = None,
+    gate_seen_ids: Optional[set[str]] = None,
+) -> int:
     """京内外分流 + 京内二次判定一批，返回本批推进的篇数。
 
     推进 = 本地分流写回 + 二次判定有结论/兜底/计入失败次数；系统性错误与
     429 文章原样留在待处理，不算推进。
+
+    ``seen_ids`` / ``gate_seen_ids``：流水并行时由编排传入的本轮已处理 id 集合（本地分流、
+    二次判定各一份——同一篇本轮先分流再判定是正常的），传入时只处理没见过的行，
+    返回值改为本批新取的条数（见 :func:`src.workers.take_unseen`）。
     """
     settings = get_settings()
     adapter = get_adapter()
@@ -396,7 +412,15 @@ def run(limit: int = 500, *, concurrency: Optional[int] = None) -> int:
 
     with worker_session(WORKER, limit=limit_value):
         prompts = load_active_prompts(adapter)
-        rows = adapter.news_summaries.fetch_pending_routes(limit_value)
+        route_fetch = limit_value
+        if seen_ids is not None and limit_value is not None:
+            route_fetch = limit_value + len(seen_ids)
+        rows = take_unseen(
+            adapter.news_summaries.fetch_pending_routes(route_fetch),
+            seen_ids,
+            limit_value,
+            key=lambda row: str(row.get("article_id") or ""),
+        )
         local_stats = _route_locally(adapter, rows, beijing_keywords)
         gate_alert = SystematicErrorAlert(operation="beijing_gate", worker=WORKER)
         with ContextPropagatingThreadPoolExecutor(max_workers=workers) as executor:
@@ -409,6 +433,7 @@ def run(limit: int = 500, *, concurrency: Optional[int] = None) -> int:
                 max_failures=max_failures,
                 prompt_template=prompts["beijing_gate"].content,
                 alert=gate_alert,
+                attempted_article_ids=gate_seen_ids,
             )
         gate_alert.finish_run(succeeded=gate.confirmed + gate.rerouted)
         confirmed = gate.confirmed
@@ -436,6 +461,8 @@ def run(limit: int = 500, *, concurrency: Optional[int] = None) -> int:
             failed=local_stats.failed + gate_failures + systematic + rate_limited,
             skipped=local_stats.skipped or None,
         )
+        if seen_ids is not None or gate_seen_ids is not None:
+            return len(rows) + gate.attempted
         return completed + local_stats.staged_gate + gate_failures
 
 

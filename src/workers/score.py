@@ -12,7 +12,9 @@ from src.workers import (
     ContextPropagatingThreadPoolExecutor,
     log_error,
     log_info,
+    fetch_size_with_seen,
     log_summary,
+    take_unseen,
     worker_session,
 )
 
@@ -298,18 +300,31 @@ def _prepare_updates(
     return updates, promotion_payloads
 
 
-def run(limit: int = 500, *, concurrency: Optional[int] = None) -> int:
+def run(
+    limit: int = 500,
+    *,
+    concurrency: Optional[int] = None,
+    seen_ids: Optional[set[str]] = None,
+) -> int:
     """打分一批待评分的 primary 文章，返回本批写回状态的条数。
 
     返回值供流水并行编排判断「这一批有没有推进」：成功与失败都会改写
     状态、离开待评分队列，所以都算推进；为 0 表示队列已空。
+
+    ``seen_ids``：流水并行时由编排传入的本轮已处理 id 集合，传入时只处理没见过的行，
+    返回值改为本批新取的条数（见 :func:`src.workers.take_unseen`）。
     """
     settings = get_settings()
     adapter = get_adapter()
     threshold = getattr(settings, "score_promotion_threshold", 60)
 
     with worker_session(WORKER, limit=limit):
-        rows = adapter.process.fetch_primary_for_scoring(limit)
+        rows = take_unseen(
+            adapter.process.fetch_primary_for_scoring(fetch_size_with_seen(limit, seen_ids)),
+            seen_ids,
+            limit,
+            key=lambda row: row.article_id,
+        )
         if not rows:
             log_info(WORKER, "No primary articles pending relevance scoring.")
             return 0
@@ -360,7 +375,7 @@ def run(limit: int = 500, *, concurrency: Optional[int] = None) -> int:
         failed_count = len(failures)
         skipped = len(rows) - success_count - failed_count
         log_summary(WORKER, ok=success_count, failed=failed_count, skipped=skipped or None)
-        return len(updates)
+        return len(rows) if seen_ids is not None else len(updates)
 
 
 __all__ = ["run"]

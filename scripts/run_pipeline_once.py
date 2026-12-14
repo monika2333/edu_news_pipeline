@@ -256,28 +256,63 @@ STEP_REGISTRY: Dict[str, StepHandler] = {
 }
 
 
-# 可以流水并行的处理步骤：按状态取待处理行、逐批写库、返回推进条数。
-# 计划里连续出现两个及以上时，它们同时启动、逐批向下游传递（见
-# src/workers/pipeline_streaming.py）。crawl 与 submission-dedup 仍串行。
-# hash-primary 不调模型、单批便宜，批量至少 200（与串行默认一致）。
+# 可以流水并行的处理步骤：按状态取待处理行、逐批写库。计划里连续出现两个
+# 及以上时，它们同时启动、逐批向下游传递（见 src/workers/pipeline_streaming.py）。
+# crawl 与 submission-dedup 仍串行。每次编排为每步新建一份「本轮已处理 id」
+# 集合传给 worker：同一条一轮里最多处理一次，失败/限流留在待处理的行不会被
+# 每批反复取回，步骤必定收工。hash-primary 不调模型、单批便宜，批量至少 200。
 HASH_PRIMARY_MIN_BATCH = 200
-STREAMABLE_STEPS: Dict[str, Callable[[int], StreamStage]] = {
-    "hash-primary": lambda size: StreamStage(
+
+
+def _hash_primary_stage(size: int) -> StreamStage:
+    seen: set[str] = set()
+    return StreamStage(
         "hash-primary",
-        lambda n: run_hash_primary(limit=n),
+        lambda n: run_hash_primary(limit=n, seen_ids=seen),
         batch_size=max(size, HASH_PRIMARY_MIN_BATCH),
-    ),
-    "score": lambda size: StreamStage("score", lambda n: run_score(limit=n)),
-    "summarize": lambda size: StreamStage("summarize", lambda n: run_summarize(limit=n)),
-    "enrich-summary": lambda size: StreamStage(
-        "enrich-summary", lambda n: run_enrich_summary(limit=n)
-    ),
-    "geo-classify": lambda size: StreamStage(
-        "geo-classify", lambda n: run_geo_classify(limit=n)
-    ),
-    "external-filter": lambda size: StreamStage(
-        "external-filter", lambda n: run_external_filter(limit=n)
-    ),
+    )
+
+
+def _score_stage(_size: int) -> StreamStage:
+    seen: set[str] = set()
+    return StreamStage("score", lambda n: run_score(limit=n, seen_ids=seen))
+
+
+def _summarize_stage(_size: int) -> StreamStage:
+    seen: set[str] = set()
+    return StreamStage("summarize", lambda n: run_summarize(limit=n, seen_ids=seen))
+
+
+def _enrich_summary_stage(_size: int) -> StreamStage:
+    seen: set[str] = set()
+    return StreamStage(
+        "enrich-summary", lambda n: run_enrich_summary(limit=n, seen_ids=seen)
+    )
+
+
+def _geo_classify_stage(_size: int) -> StreamStage:
+    route_seen: set[str] = set()
+    gate_seen: set[str] = set()
+    return StreamStage(
+        "geo-classify",
+        lambda n: run_geo_classify(limit=n, seen_ids=route_seen, gate_seen_ids=gate_seen),
+    )
+
+
+def _external_filter_stage(_size: int) -> StreamStage:
+    seen: set[str] = set()
+    return StreamStage(
+        "external-filter", lambda n: run_external_filter(limit=n, seen_ids=seen)
+    )
+
+
+STREAMABLE_STEPS: Dict[str, Callable[[int], StreamStage]] = {
+    "hash-primary": _hash_primary_stage,
+    "score": _score_stage,
+    "summarize": _summarize_stage,
+    "enrich-summary": _enrich_summary_stage,
+    "geo-classify": _geo_classify_stage,
+    "external-filter": _external_filter_stage,
 }
 
 

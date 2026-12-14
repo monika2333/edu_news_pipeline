@@ -18,6 +18,7 @@ from src.workers import (
     log_error,
     log_info,
     log_summary,
+    take_unseen,
     worker_session,
 )
 from src.workers.llm_failures import (
@@ -156,10 +157,18 @@ def _process_external_filter_batch(
     return processed, failed, filter_ready
 
 
-def run(limit: Optional[int] = None, concurrency: Optional[int] = None) -> int:
+def run(
+    limit: Optional[int] = None,
+    concurrency: Optional[int] = None,
+    *,
+    seen_ids: Optional[set[str]] = None,
+) -> int:
     """京外/京内重要性过滤，返回本批推进的篇数。
 
     推进 = 有结论的 + 计入失败次数的失败；系统性错误与 429 留在待处理的不算。
+
+    ``seen_ids``：流水并行时由编排传入的本轮已处理 id 集合（替代本函数内的单次去重），
+    传入时返回值改为本批新取的条数（见 :func:`src.workers.take_unseen`）。
     """
     settings = get_settings()
     adapter = get_adapter()
@@ -182,7 +191,8 @@ def run(limit: Optional[int] = None, concurrency: Optional[int] = None) -> int:
     prompts = load_active_prompts(adapter)
 
     with worker_session(WORKER, limit=limit):
-        attempted_article_ids: set[str] = set()
+        attempted_article_ids: set[str] = seen_ids if seen_ids is not None else set()
+        taken = 0
         requeued_ids: list[str] = []
         alert = SystematicErrorAlert(operation="external_filter", worker=WORKER)
         with ContextPropagatingThreadPoolExecutor(max_workers=workers) as executor:
@@ -192,26 +202,26 @@ def run(limit: Optional[int] = None, concurrency: Optional[int] = None) -> int:
                     if remaining <= 0:
                         break
                     fetch_size = min(fetch_size, remaining)
+                # 多取已尝试过的条数，队首卡住的稿件不会挡住后面没尝试过的。
                 fetched_candidates = (
                     adapter.process.fetch_external_filter_candidates(
-                        fetch_size,
+                        fetch_size + len(attempted_article_ids),
                         max_failures=max_retries,
                     )
                 )
                 # 系统性错误不再增加失败计数，候选会一直被重新取回；同轮
                 # 去重保证每篇最多请求一次，也保证本轮一定结束。
-                candidates = [
-                    candidate
-                    for candidate in fetched_candidates
-                    if candidate.article_id not in attempted_article_ids
-                ]
+                candidates = take_unseen(
+                    fetched_candidates,
+                    attempted_article_ids,
+                    fetch_size,
+                    key=lambda candidate: candidate.article_id,
+                )
                 if not candidates:
                     if total_processed + total_failed == 0:
                         log_info(WORKER, "No pending importance filter candidates.")
                     break
-                attempted_article_ids.update(
-                    candidate.article_id for candidate in candidates
-                )
+                taken += len(candidates)
 
                 processed, failed, ready_count = _process_external_filter_batch(
                     adapter,
@@ -235,6 +245,8 @@ def run(limit: Optional[int] = None, concurrency: Optional[int] = None) -> int:
         alert.finish_run(succeeded=total_processed)
         log_info(WORKER, f"Promoted {filter_ready} articles to ready_for_export")
         log_summary(WORKER, ok=total_processed, failed=total_failed)
+        if seen_ids is not None:
+            return taken
         return total_processed + total_failed - len(requeued_ids)
 
 

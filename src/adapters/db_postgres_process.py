@@ -612,7 +612,12 @@ def fetch_primary_articles_for_scoring(cur: psycopg.Cursor, limit: int) -> List[
             created_at
         FROM primary_articles
         WHERE status IN ('pending', 'failed')
-           OR score IS NULL
+           -- 命中排除词的稿件分数恒为空、状态 filtered_out，是终态；不排除的话
+           -- 它们会被每批反复取回（流水并行下原地打转，串行下长期占住队首）。
+           OR (
+               score IS NULL
+               AND COALESCE(score_details ->> 'skip_reason', '') <> 'keyword_excluded'
+           )
         ORDER BY created_at ASC
         LIMIT %s
     """

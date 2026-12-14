@@ -174,13 +174,13 @@ def _patch_runner(monkeypatch, streaming: bool, events: list[str]) -> None:
     scoring = _Queue(list(range(7)))
     summaries = _Queue()
 
-    def fake_score(limit: int = 500) -> int:
+    def fake_score(limit: int = 500, seen_ids: set[str] | None = None) -> int:
         batch = scoring.take(limit)
         summaries.put(batch)
         events.append(f"score:{len(batch)}")
         return len(batch)
 
-    def fake_summarize(limit: int = 500) -> int:
+    def fake_summarize(limit: int = 500, seen_ids: set[str] | None = None) -> int:
         batch = summaries.take(limit)
         events.append(f"summarize:{len(batch)}")
         return len(batch)
@@ -253,3 +253,77 @@ def test_single_streamable_step_runs_serially(monkeypatch) -> None:
     runner.run_pipeline_once(["score"], adapter=_adapter())
 
     assert events == ["score:7"]
+
+
+def test_score_stage_terminates_when_rows_never_leave_the_queue(monkeypatch) -> None:
+    """回归 2026-12-14：命中排除词的稿件写回后仍被取回，打分小批原地打转。
+
+    fetch 永远返回同样 10 条（模拟写回后仍满足取数条件），按本轮已处理 id
+    去重后，第二批就没有新行，整段流水能正常收工。
+    """
+    from src.domain.models import PrimaryArticleForScoring
+    from src.workers import score
+    from tests.conftest import make_endpoint_config
+    from src.business_config import business_config_context
+
+    stuck = [
+        PrimaryArticleForScoring(
+            article_id=f"stuck-{index}",
+            content="含排除词的稿件",
+            title="",
+            source=None,
+            publish_time=None,
+            publish_time_iso=None,
+            url=None,
+            keywords=[],
+        )
+        for index in range(10)
+    ]
+    fetch_calls: list[int] = []
+    updates: list[dict[str, Any]] = []
+
+    class _ProcessNamespace:
+        def fetch_primary_for_scoring(self, limit: int):
+            fetch_calls.append(limit)
+            return stuck[:limit]
+
+        def update_primary_scores(self, rows):
+            updates.extend(rows)
+
+    adapter = SimpleNamespace(
+        process=_ProcessNamespace(),
+        news_summaries=SimpleNamespace(upsert_from_primary=lambda payloads: None),
+    )
+    monkeypatch.setattr(score, "get_adapter", lambda: adapter)
+    monkeypatch.setattr(
+        score,
+        "get_settings",
+        lambda: SimpleNamespace(default_concurrency=1, score_promotion_threshold=60),
+    )
+    config = make_endpoint_config(score_exclusion_keywords=("排除词",))
+
+    with business_config_context(config):
+        seen: set[str] = set()
+        outcomes = run_streaming_stages(
+            [StreamStage("score", lambda n: score.run(limit=n, seen_ids=seen))],
+            batch_size=10,
+            poll_seconds=0.01,
+        )
+
+    assert outcomes[0].succeeded
+    assert outcomes[0].progressed == 10
+    assert outcomes[0].batches == 2
+    # 每条只写回一次；第二批多取 10 条以越过已处理的行
+    assert len(updates) == 10
+    assert fetch_calls == [10, 20]
+
+
+def test_take_unseen_skips_rows_stuck_at_the_queue_head() -> None:
+    from src.workers import take_unseen
+
+    seen = {"a", "b"}
+    picked = take_unseen(["a", "b", "c", "d", "e"], seen, 2, key=lambda row: row)
+
+    assert picked == ["c", "d"]
+    assert seen == {"a", "b", "c", "d"}
+    assert take_unseen(["a", "z"], None, 1, key=lambda row: row) == ["a", "z"]

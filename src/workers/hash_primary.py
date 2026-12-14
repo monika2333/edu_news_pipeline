@@ -8,7 +8,13 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from src.adapters.db_postgres_core import get_adapter
-from src.workers import log_info, log_summary, worker_session
+from src.workers import (
+    fetch_size_with_seen,
+    log_info,
+    log_summary,
+    take_unseen,
+    worker_session,
+)
 
 WORKER = "hash-primary"
 TOKEN_PATTERN = re.compile(r"\w+", re.UNICODE)
@@ -303,11 +309,20 @@ def _process_grouping(
     return primary_updates, primary_rows, duplicate_count
 
 
-def run(limit: int = 200) -> int:
-    """为一批抓取稿算哈希并归并 primary，返回写回特征的条数（0 表示没有可处理的）。"""
+def run(limit: int = 200, *, seen_ids: Optional[set[str]] = None) -> int:
+    """为一批抓取稿算哈希并归并 primary，返回写回特征的条数（0 表示没有可处理的）。
+
+    ``seen_ids``：流水并行时由编排传入的本轮已处理 id 集合，传入时只处理没见过的行，
+    返回值改为本批新取的条数（见 :func:`src.workers.take_unseen`）。
+    """
     adapter = get_adapter()
     with worker_session(WORKER, limit=limit):
-        candidates = adapter.ingest.fetch_filtered_for_hashing(limit)
+        candidates = take_unseen(
+            adapter.ingest.fetch_filtered_for_hashing(fetch_size_with_seen(limit, seen_ids)),
+            seen_ids,
+            limit,
+            key=lambda row: str(row.get("article_id") or ""),
+        )
         if not candidates:
             log_summary(WORKER, ok=0, failed=0, skipped=0)
             return 0
@@ -317,7 +332,7 @@ def run(limit: int = 200) -> int:
 
         if not feature_updates:
             log_summary(WORKER, ok=0, failed=0, skipped=skipped)
-            return 0
+            return len(candidates) if seen_ids is not None else 0
 
         adapter.ingest.update_filtered_features(feature_updates)
 
@@ -334,7 +349,7 @@ def run(limit: int = 200) -> int:
             log_info(WORKER, f"primary articles prepared: {len(primary_rows)}")
         if duplicate_count:
             log_info(WORKER, f"duplicates linked: {duplicate_count}")
-        return hashed_count
+        return len(candidates) if seen_ids is not None else hashed_count
 
 
 __all__ = ["run"]

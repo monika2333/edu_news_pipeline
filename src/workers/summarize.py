@@ -13,6 +13,7 @@ from src.workers import (
     log_error,
     log_info,
     log_summary,
+    take_unseen,
     worker_session,
 )
 from src.workers.llm_failures import (
@@ -139,11 +140,15 @@ def run(
     limit: int = 500,
     *,
     concurrency: Optional[int] = None,
+    seen_ids: Optional[set[str]] = None,
 ) -> int:
     """生成一批摘要，返回本批推进的篇数（供流水并行编排判断队列是否已空）。
 
     推进 = 成功 + 计入失败次数的失败 + 空正文标 failed；系统性错误与 429
     退回待处理的不算，避免同一批卡住的文章让编排误以为还在推进。
+
+    ``seen_ids``：流水并行时由编排传入的本轮已处理 id 集合，传入时只处理没见过的行，
+    返回值改为本批新取的条数（见 :func:`src.workers.take_unseen`）。
     """
     settings = get_settings()
     adapter = get_adapter()
@@ -155,7 +160,17 @@ def run(
     session_limit = limit_value or fetch_target
 
     with worker_session(WORKER, limit=session_limit):
-        rows = adapter.news_summaries.fetch_pending(fetch_limit, max_attempts=MAX_RETRIES)
+        if seen_ids is not None:
+            fetch_limit += len(seen_ids)
+        fetched = adapter.news_summaries.fetch_pending(fetch_limit, max_attempts=MAX_RETRIES)
+        # 只取本轮没见过的；串行模式原样返回。流水并行下一批只取 limit 条，
+        # 避免把多取的行记成「已见」却没处理。
+        rows = take_unseen(
+            fetched,
+            seen_ids,
+            limit_value if seen_ids is not None else None,
+            key=lambda row: str(row.get("article_id") or ""),
+        )
         if not rows:
             log_info(WORKER, "No pending summaries found.")
             log_summary(WORKER, ok=0, failed=0)
@@ -214,6 +229,8 @@ def run(
         )
         if stats.failure_ids:
             log_info(WORKER, f"failed ids: {', '.join(stats.failure_ids)}")
+        if seen_ids is not None:
+            return len(rows)
         return stats.success + stats.failed - stats.requeued + stats.empty_marked
 
 

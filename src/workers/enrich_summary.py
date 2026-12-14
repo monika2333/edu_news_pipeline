@@ -15,7 +15,9 @@ from src.workers import (
     ContextPropagatingThreadPoolExecutor,
     log_error,
     log_info,
+    fetch_size_with_seen,
     log_summary,
+    take_unseen,
     worker_session,
 )
 
@@ -194,10 +196,18 @@ def _persist_completed(adapter: Any, results: dict[str, ArticleEnrichment]) -> t
     return completed, failed
 
 
-def run(limit: int = 500, *, concurrency: Optional[int] = None) -> int:
+def run(
+    limit: int = 500,
+    *,
+    concurrency: Optional[int] = None,
+    seen_ids: Optional[set[str]] = None,
+) -> int:
     """补全一批摘要的情感与来源，返回写回完成的篇数。
 
     失败的文章不写库、下一批会再取到，所以只把完成的算作推进。
+
+    ``seen_ids``：流水并行时由编排传入的本轮已处理 id 集合，传入时只处理没见过的行，
+    返回值改为本批新取的条数（见 :func:`src.workers.take_unseen`）。
     """
     settings = get_settings()
     source_aliases = get_business_config().source_aliases
@@ -213,7 +223,15 @@ def run(limit: int = 500, *, concurrency: Optional[int] = None) -> int:
     max_workers = max(1, max_workers)
 
     with worker_session(WORKER, limit=limit_value):
-        rows = adapter.news_summaries.fetch_pending_enrichments(limit_value)
+        fetch_limit = (
+            fetch_size_with_seen(limit_value, seen_ids) if limit_value is not None else None
+        )
+        rows = take_unseen(
+            adapter.news_summaries.fetch_pending_enrichments(fetch_limit),
+            seen_ids,
+            limit_value,
+            key=lambda row: str(row.get("article_id") or ""),
+        )
         if not rows:
             log_info(WORKER, "No pending summary enrichments found.")
             log_summary(WORKER, ok=0, failed=0)
@@ -240,7 +258,7 @@ def run(limit: int = 500, *, concurrency: Optional[int] = None) -> int:
             log_info(WORKER, "LLM timing averages: " + " ".join(timing_parts))
         log_info(WORKER, f"tasks: ok={task_success} failed={task_failed}")
         log_summary(WORKER, ok=completed, failed=failed)
-        return completed
+        return len(rows) if seen_ids is not None else completed
 
 
 __all__ = ["run"]

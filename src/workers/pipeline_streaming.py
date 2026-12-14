@@ -8,9 +8,10 @@ from typing import Callable, Optional, Sequence
 
 from src.workers import ContextPropagatingThreadPoolExecutor
 
-# 处理一小批、返回本批「推进」的条数（离开本步待处理队列的条数）。
-# 0 表示本步此刻没有可推进的：队列空了，或者剩下的都是系统性错误/429
-# 退回待处理的文章。
+# 处理一小批、返回本批新取到的条数。worker 按本轮「已处理 id」集合去重，
+# 同一条一轮里最多处理一次，所以返回 0 就表示本步此刻没有新活：队列空了，
+# 或者剩下的都是本轮已经试过、仍留在待处理的（失败重试、限流退回）。
+# 返回值绝不能把同一批反复取回的行算进去，否则循环永不结束。
 BatchRunner = Callable[[int], int]
 
 

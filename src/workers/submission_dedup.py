@@ -18,7 +18,7 @@ from src.domain.submission_archive_config import (
     dedup_lookback_days,
     dedup_recall_threshold,
 )
-from src.workers import log_info, log_summary, worker_session
+from src.workers import log_info, log_summary, take_unseen, worker_session
 
 WORKER = "submission_dedup"
 
@@ -249,7 +249,65 @@ def run(limit: Optional[int] = None) -> dict[str, int]:
         }
 
 
+class StreamingDedup:
+    """流水并行里的报送查重：每批只比对本轮还没比过的当天可导出新闻。
+
+    取数不是队列（当天全部 ``ready_for_export`` 每轮都要重比），所以按本轮
+    已比对 id 去重：第一批把当时已就绪的全部比一遍（与原来每轮重比一致），
+    之后上游每放出一批新的就比那一批。存档向量在第一批时补齐并载入，整轮
+    只载一次。
+    """
+
+    def __init__(self) -> None:
+        self.seen_ids: set[str] = set()
+        self.matches = 0
+        self._archive: Optional[tuple[list[dict[str, Any]], np.ndarray]] = None
+        self._archive_empty = False
+
+    def _load_archive(self, adapter: Any) -> Optional[tuple[list[dict[str, Any]], np.ndarray]]:
+        if self._archive is None and not self._archive_empty:
+            backfill_archive_embeddings()
+            rows = adapter.submission_archive.fetch_embeddings(
+                lookback_days=dedup_lookback_days(),
+            )
+            if not rows:
+                self._archive_empty = True
+                log_info(WORKER, "No archive embeddings in the active window.")
+            else:
+                self._archive = (list(rows), _validate_archive_vectors(rows))
+        return self._archive
+
+    def run_batch(self, limit: int) -> int:
+        """比对一批，返回本批新比对的新闻条数。"""
+        adapter = get_adapter()
+        archive = self._load_archive(adapter)
+        news_rows = take_unseen(
+            adapter.submission_archive.fetch_news_for_dedup(limit=None),
+            self.seen_ids,
+            limit,
+            key=lambda row: str(row.get("article_id") or ""),
+        )
+        if not news_rows or archive is None:
+            return len(news_rows)
+        archive_rows, archive_matrix = archive
+        news_vectors, news_embedding_updates, _reused = _prepare_news_vectors(news_rows)
+        if news_embedding_updates:
+            updated = adapter.news_summaries.update_dedup_embeddings(news_embedding_updates)
+            if updated != len(news_embedding_updates):
+                raise RuntimeError("新闻查重向量未全部持久化，已终止本轮查重")
+        matches = _build_matches(
+            news_rows,
+            archive_rows,
+            news_vectors,
+            archive_matrix,
+            threshold=dedup_recall_threshold(),
+        )
+        self.matches += adapter.submission_archive.upsert_duplicate_matches(matches)
+        return len(news_rows)
+
+
 __all__ = [
+    "StreamingDedup",
     "_build_matches",
     "_embedding_source_hash",
     "_pack_embedding",

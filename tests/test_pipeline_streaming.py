@@ -180,10 +180,23 @@ def _patch_runner(monkeypatch, events: list[str]) -> None:
         events.append(f"score:{len(batch)}")
         return len(batch)
 
+    ready = _Queue()
+
     def fake_summarize(limit: int = 500, seen_ids: set[str] | None = None) -> int:
         batch = summaries.take(limit)
+        ready.put(batch)
         events.append(f"summarize:{len(batch)}")
         return len(batch)
+
+    class _FakeDedup:
+        def __init__(self) -> None:
+            self.matches = 0
+
+        def run_batch(self, limit: int) -> int:
+            batch = ready.take(limit)
+            self.matches += len(batch)
+            events.append(f"dedup:{len(batch)}")
+            return len(batch)
 
     monkeypatch.setattr(runner, "warn_legacy_config", lambda: [])
     monkeypatch.setattr(runner, "load_business_config", lambda _adapter: _FakeConfig())
@@ -191,11 +204,7 @@ def _patch_runner(monkeypatch, events: list[str]) -> None:
     monkeypatch.setattr(runner, "run_score", fake_score)
     monkeypatch.setattr(runner, "run_summarize", fake_summarize)
     monkeypatch.setattr(runner, "run_crawl", lambda *, sources: events.append("crawl") or [])
-    monkeypatch.setattr(
-        runner,
-        "run_submission_dedup",
-        lambda: events.append("dedup") or {"matches": 0},
-    )
+    monkeypatch.setattr(runner, "StreamingDedup", _FakeDedup)
 
 
 class _FakeConfig:
@@ -224,7 +233,9 @@ def test_runner_streams_consecutive_processing_steps(monkeypatch) -> None:
     ]
     assert [step["order_index"] for step in adapter.process.steps] == [1, 2, 3, 4]
     assert events[0] == "crawl"
-    assert events[-1] == "dedup"
+    deduped = sum(int(event.split(":")[1]) for event in events if event.startswith("dedup:"))
+    assert deduped == 7
+    assert result.artifacts == {"submission_dedup_matches": "7"}
     summarized = sum(
         int(event.split(":")[1]) for event in events if event.startswith("summarize:")
     )
@@ -401,3 +412,56 @@ def test_progress_output_works_on_a_gbk_console(monkeypatch) -> None:
     assert thread_errors == []
     assert "打分 2 √" in text
     assert "打分：处理 2 条" in text
+
+
+def test_streaming_dedup_loads_archive_once_and_checks_each_news_once(monkeypatch) -> None:
+    import numpy as np
+
+    from src.workers import submission_dedup
+
+    news = [{"article_id": "n1"}, {"article_id": "n2"}]
+    loads: list[int] = []
+    compared: list[list[str]] = []
+
+    class _Archive:
+        def fetch_embeddings(self, *, lookback_days: int):
+            loads.append(lookback_days)
+            return [{"item_id": "i1"}]
+
+        def fetch_news_for_dedup(self, *, limit):
+            assert limit is None
+            return list(news)
+
+        def upsert_duplicate_matches(self, matches):
+            return len(matches)
+
+    adapter = SimpleNamespace(
+        submission_archive=_Archive(),
+        news_summaries=SimpleNamespace(update_dedup_embeddings=lambda rows: len(rows)),
+    )
+    monkeypatch.setattr(submission_dedup, "get_adapter", lambda: adapter)
+    monkeypatch.setattr(submission_dedup, "backfill_archive_embeddings", lambda: 0)
+    monkeypatch.setattr(submission_dedup, "dedup_lookback_days", lambda: 7)
+    monkeypatch.setattr(submission_dedup, "dedup_recall_threshold", lambda: 0.8)
+    monkeypatch.setattr(submission_dedup, "_validate_archive_vectors", lambda rows: np.zeros((1, 2)))
+    monkeypatch.setattr(
+        submission_dedup,
+        "_prepare_news_vectors",
+        lambda rows: (np.zeros((len(rows), 2)), [], len(rows)),
+    )
+
+    def fake_matches(news_rows, archive_rows, news_vectors, archive_matrix, *, threshold):
+        compared.append([row["article_id"] for row in news_rows])
+        return [{"article_id": row["article_id"], "item_id": "i1"} for row in news_rows]
+
+    monkeypatch.setattr(submission_dedup, "_build_matches", fake_matches)
+
+    dedup = submission_dedup.StreamingDedup()
+    assert dedup.run_batch(1) == 1
+    news.append({"article_id": "n3"})  # 上游又放出一条
+    assert dedup.run_batch(10) == 2
+    assert dedup.run_batch(10) == 0
+
+    assert compared == [["n1"], ["n2", "n3"]]
+    assert loads == [7]
+    assert dedup.matches == 3

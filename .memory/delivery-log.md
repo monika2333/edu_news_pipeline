@@ -4,6 +4,7 @@
 
 | 日期 | 功能 | 合入 | archive |
 |---|---|---|---|---|
+| 2026-12-14 | 报送查重加入流水并行：用户希望做完一批就查一批，不等全部新闻结束。新增 `submission_dedup.StreamingDedup`（按本轮已比对 id 去重，第一批比当时已就绪的全部当天新闻，之后只比新放出的；存档向量整轮载一次），编排里登记为最后一个并行步骤，命中数仍写入运行记录 `submission_dedup_matches`。新增 1 条用例并改编排用例；本地 Postgres 全量 2174 passed（余 2 条 migration replay 需 dbmate）；`data_flow.md`、`env_reference.md` 同步 | 本次提交 | — |
 | 2026-12-14 | 头条/腾讯详情失败稿自动重试：此前失败稿已写 feed 行，下一轮列表按 `existing_ids` 跳过，永远进不了补抓（头条 success=false 多发生在发布后 15 分钟内，约 20 篇/天永久丢失）。`_run_source_flow` 现在把入库 6 小时内正文空且 `detail_fetched_at` 空的行（`get_recent_raw_ids_pending_detail`，按 `created_at` 不按 `fetched_at`）从 existing_ids 减掉；窗口即重试上限（`DETAIL_RETRY_WINDOW_HOURS`）。用户拍板：存量约 2,700 篇空正文不补、不写一次性脚本。新增 2 条流程用例 + 1 条真实 DB 用例；本地 Postgres 全量 2176 passed（余 2 条 migration replay：本机 PG16 不认 transaction_timeout）；ruff 全绿 | 本次提交 | — |
 | 2026-12-14 | crawl 日志精简：详情写库后不再逐条打印 `SOURCE DETAIL OK <id>`，改为每个来源一行 `<source> details saved: N`；出错行不变。用户要求，与流水并行日志安静模式同一思路。全量与上次相同（余 2 条 migration replay 需 dbmate） | 本次提交 | — |
 | 2026-12-14 | 修流水并行进度看板在 GBK 控制台崩溃：✓/✗ 改为 √/×，看板/汇总打印加编码兜底（写不出的字符替换、任何打印失败不让线程退出）。新增 GBK 控制台用例（旧代码下失败）；本地 Postgres 全量 2173 passed（余 2 条 migration replay 需 dbmate）；ruff 全绿 | 本次提交 | 坑记入 `pitfalls.md` |

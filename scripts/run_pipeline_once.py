@@ -24,6 +24,7 @@ from src.workers.geo_classify import run as run_geo_classify
 from src.workers.hash_primary import run as run_hash_primary
 from src.workers.pipeline_streaming import StreamStage, run_streaming_stages
 from src.workers.score import run as run_score
+from src.workers.submission_dedup import StreamingDedup
 from src.workers.submission_dedup import run as run_submission_dedup
 from src.workers.summarize import run as run_summarize
 
@@ -258,7 +259,7 @@ STEP_REGISTRY: Dict[str, StepHandler] = {
 
 # 可以流水并行的处理步骤：按状态取待处理行、逐批写库。计划里连续出现两个
 # 及以上时，它们同时启动、逐批向下游传递（见 src/workers/pipeline_streaming.py）。
-# crawl 与 submission-dedup 仍串行。每次编排为每步新建一份「本轮已处理 id」
+# crawl 仍在最前面串行。每次编排为每步新建一份「本轮已处理 id」
 # 集合传给 worker：同一条一轮里最多处理一次，失败/限流留在待处理的行不会被
 # 每批反复取回，步骤必定收工。hash-primary 不调模型、单批便宜，批量至少 200。
 HASH_PRIMARY_MIN_BATCH = 200
@@ -314,6 +315,16 @@ def _external_filter_stage(_size: int) -> StreamStage:
     )
 
 
+def _submission_dedup_stage(_size: int) -> StreamStage:
+    dedup = StreamingDedup()
+    return StreamStage(
+        "submission-dedup",
+        dedup.run_batch,
+        label="报送查重",
+        artifacts=lambda: {"submission_dedup_matches": str(dedup.matches)},
+    )
+
+
 STREAMABLE_STEPS: Dict[str, Callable[[int], StreamStage]] = {
     "hash-primary": _hash_primary_stage,
     "score": _score_stage,
@@ -321,6 +332,7 @@ STREAMABLE_STEPS: Dict[str, Callable[[int], StreamStage]] = {
     "enrich-summary": _enrich_summary_stage,
     "geo-classify": _geo_classify_stage,
     "external-filter": _external_filter_stage,
+    "submission-dedup": _submission_dedup_stage,
 }
 
 
@@ -333,7 +345,7 @@ def _streaming_group_length(plan: Sequence[str], start: int) -> int:
     return length if length >= 2 else 0
 
 
-def _run_streaming_group(names: Sequence[str]) -> List[StepResult]:
+def _run_streaming_group(names: Sequence[str]) -> tuple[List[StepResult], Dict[str, Any]]:
     settings = get_settings()
     batch_size = settings.pipeline_stream_batch_size
     stages = [STREAMABLE_STEPS[name](batch_size) for name in names]
@@ -343,7 +355,11 @@ def _run_streaming_group(names: Sequence[str]) -> List[StepResult]:
         poll_seconds=settings.pipeline_stream_poll_seconds,
         progress_seconds=settings.pipeline_stream_progress_seconds,
     )
-    return [
+    artifacts: Dict[str, Any] = {}
+    for stage in stages:
+        if stage.artifacts is not None:
+            artifacts.update(stage.artifacts())
+    results = [
         StepResult(
             name=outcome.name,
             status="success" if outcome.succeeded else "failed",
@@ -353,6 +369,7 @@ def _run_streaming_group(names: Sequence[str]) -> List[StepResult]:
         )
         for outcome in outcomes
     ]
+    return results, artifacts
 
 
 def _run_single_step(name: str) -> tuple[StepResult, Dict[str, Any]]:
@@ -417,8 +434,9 @@ def run_pipeline_once(
         while position < len(plan):
             group_length = _streaming_group_length(plan, position)
             if group_length:
-                step_results = _run_streaming_group(plan[position : position + group_length])
-                step_artifacts: Dict[str, Any] = {}
+                step_results, step_artifacts = _run_streaming_group(
+                    plan[position : position + group_length]
+                )
             else:
                 single_result, step_artifacts = _run_single_step(plan[position])
                 step_results = [single_result]

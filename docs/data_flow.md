@@ -437,6 +437,8 @@ ns.created_at >= s.starts_at AND ns.created_at < s.ends_at
 
 用向量相似度，把**当天全部 `ready_for_export` 新闻**与回看窗口内的**全部历史报送存档条目**比对，找出"这条已经报过了"的情况，结果写入 `submission_duplicate_matches`。这一步每轮都保持完整比对范围，不按向量缓存的新旧程度缩小候选集。
 
+流水并行时（`StreamingDedup`）这一步与前面的处理步骤同时运行：第一批把当时已就绪的当天新闻全部比一遍，之后上游每放出一批 `ready_for_export` 就比那一批；同一条一轮只比一次，存档向量整轮只载入一次。所以完整比对范围不变，只是新稿不必等整轮结束才查重。
+
 复核界面据此显示重复标记，编辑可以确认或忽略（`state`：`suspected` / `confirmed` / `dismissed`）。
 
 存档侧向量保存在 `submitted_report_items.embedding`，由 `backfill-submission-embeddings` 补齐。补齐范围必须与 `submission-dedup` 读取存档的回看窗口一致（由 `SUBMISSION_DEDUP_LOOKBACK_DAYS` 控制）：窗口外条目即使缺少向量也不补齐，避免为不会参与查重的长期存档持续占用计算与存储资源。新闻侧向量保存在 `news_summaries.dedup_embedding`，由 `submission-dedup` 在首次参与查重时写入；其编码文本固定为标题加 `llm_summary` 的前 `EMBED_BODY_CHARS` 个字符，不能复用只编码标题的 `news_title_embeddings`。

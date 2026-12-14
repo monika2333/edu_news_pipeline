@@ -28,6 +28,8 @@ class StreamStage:
     batch_size: Optional[int] = None
     # 进度看板与汇总表上显示的中文名；缺省用 name。
     label: Optional[str] = None
+    # 收工后要写进本轮运行记录的产物（例如报送查重命中数）。
+    artifacts: Optional[Callable[[], dict[str, str]]] = None
 
     @property
     def display_name(self) -> str:

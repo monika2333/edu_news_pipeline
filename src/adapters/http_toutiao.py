@@ -389,8 +389,6 @@ async def fetch_feed_items(
             )
             all_items.extend(items)
             await page.close()
-            if reached_existing:
-                print("[info] Reached existing local data; stopping pagination for this author.", file=sys.stderr)
         await browser.close()
     if limit is not None:
         return all_items[:limit]

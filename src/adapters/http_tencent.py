@@ -405,8 +405,6 @@ def list_feed_items_for_author(
         if delay_seconds:
             time.sleep(delay_seconds)
             
-    if reached_existing:
-        print("[info] Reached existing Tencent data; stopping pagination for this author.", file=sys.stderr)
     print(f"[info] Tencent author {entry.author_id} returned {len(collected)} items", file=sys.stderr)
     return collected
 

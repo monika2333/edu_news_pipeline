@@ -4,6 +4,7 @@
 
 | 日期 | 功能 | 合入 | archive |
 |---|---|---|---|---|
+| 2026-12-14 | 流水线收尾输出精简：`run_pipeline_once` 人读摘要只保留 run_id/status/起止时间，逐步 `step …` 行只在失败时打印（带错误），`artifact …` 行不再打印（运行记录与 `--json` 仍完整）。用户嫌与流水并行汇总重复。新增 1 条用例 | 本次提交 | — |
 | 2026-12-14 | 头条/腾讯抓取日志去掉「Reached existing … stopping pagination for this author」两句（用户嫌无用）；翻页逻辑不变 | 本次提交 | — |
 | 2026-12-14 | 报送查重加入流水并行：用户希望做完一批就查一批，不等全部新闻结束。新增 `submission_dedup.StreamingDedup`（按本轮已比对 id 去重，第一批比当时已就绪的全部当天新闻，之后只比新放出的；存档向量整轮载一次），编排里登记为最后一个并行步骤，命中数仍写入运行记录 `submission_dedup_matches`。新增 1 条用例并改编排用例；本地 Postgres 全量 2174 passed（余 2 条 migration replay 需 dbmate）；`data_flow.md`、`env_reference.md` 同步 | 本次提交 | — |
 | 2026-12-14 | 头条/腾讯详情失败稿自动重试：此前失败稿已写 feed 行，下一轮列表按 `existing_ids` 跳过，永远进不了补抓（头条 success=false 多发生在发布后 15 分钟内，约 20 篇/天永久丢失）。`_run_source_flow` 现在把入库 6 小时内正文空且 `detail_fetched_at` 空的行（`get_recent_raw_ids_pending_detail`，按 `created_at` 不按 `fetched_at`）从 existing_ids 减掉；窗口即重试上限（`DETAIL_RETRY_WINDOW_HOURS`）。用户拍板：存量约 2,700 篇空正文不补、不写一次性脚本。新增 2 条流程用例 + 1 条真实 DB 用例；本地 Postgres 全量 2176 passed（余 2 条 migration replay：本机 PG16 不认 transaction_timeout）；ruff 全绿 | 本次提交 | — |

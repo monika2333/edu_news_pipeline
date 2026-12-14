@@ -465,3 +465,24 @@ def test_streaming_dedup_loads_archive_once_and_checks_each_news_once(monkeypatc
     assert compared == [["n1"], ["n2", "n3"]]
     assert loads == [7]
     assert dedup.matches == 3
+
+
+def test_human_summary_lists_only_failed_steps(capsys) -> None:
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 14, tzinfo=timezone.utc)
+    result = runner.PipelineRunResult(run_id="abc", started_at=now, finished_at=now, status="partial")
+    result.steps = [
+        runner.StepResult("crawl", "success", now, now),
+        runner.StepResult("score", "failed", now, now, error="Traceback\nRuntimeError: boom"),
+    ]
+    result.artifacts = {"submission_dedup_matches": "48"}
+
+    runner._print_human_summary(result)
+    out = capsys.readouterr().out
+
+    assert "run_id: abc" in out and "finished_at:" in out
+    assert "step crawl" not in out
+    assert "artifact" not in out
+    assert "step score: failed" in out
+    assert "RuntimeError: boom" in out

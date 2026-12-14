@@ -553,14 +553,15 @@ def _print_human_summary(result: PipelineRunResult) -> None:
     print(f"started_at: {result.started_at.isoformat()}")
     finished = result.finished_at.isoformat() if result.finished_at else "-"
     print(f"finished_at: {finished}")
+    # 每步耗时与产物已在流水并行汇总里打过，这里只补失败步骤的错误
+    # （2026-12-14 用户嫌重复）。完整信息仍写进运行记录与 --json 输出。
     for step in result.steps:
+        if step.status == "success":
+            continue
         duration = f"{step.duration_seconds:.2f}s"
         print(f"step {step.name}: {step.status} ({duration})")
         if step.error:
             print("  error: " + step.error.replace("\n", " | "))
-    if result.artifacts:
-        for key, value in result.artifacts.items():
-            print(f"artifact {key}: {value}")
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

@@ -239,7 +239,7 @@ PIPELINE_STREAM_PROGRESS_SECONDS=30
 
 并行期间日志是「安静模式」：各步逐条 OK、每批 start/result/finished、空批次提示都不打，
 只留出错行与 WARNING/GATE EXHAUSTED/GATE FALLBACK；每隔上面的秒数打一行
-`[进度 HH:MM:SS] 去重 N | 打分 N | … | 出错 N`（✓ 已收工、✗ 异常中止），结束时打每步处理条数、
+`[进度 HH:MM:SS] 去重 N | 打分 N | … | 出错 N`（√ 已收工、× 异常中止），结束时打每步处理条数、
 出错条数和用时。单独跑一个步骤（如 `src.cli.main score`）时仍是原来的逐条输出。
 
 注意：并行时各步各自使用 `CONCURRENCY`（摘要、补全摘要用 `SUMMARY_CONCURRENCY`），

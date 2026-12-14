@@ -4,6 +4,7 @@
 
 | 日期 | 功能 | 合入 | archive |
 |---|---|---|---|---|
+| 2026-12-14 | 修流水并行进度看板在 GBK 控制台崩溃：✓/✗ 改为 √/×，看板/汇总打印加编码兜底（写不出的字符替换、任何打印失败不让线程退出）。新增 GBK 控制台用例（旧代码下失败）；本地 Postgres 全量 2173 passed（余 2 条 migration replay 需 dbmate）；ruff 全绿 | 本次提交 | 坑记入 `pitfalls.md` |
 | 2026-12-14 | 按用户要求删掉流水线串行模式：去掉 `PIPELINE_STREAMING` 设置与 `run_pipeline_once` 里的分支，计划里连续两个及以上处理步骤一律流水并行；单步运行不受影响。删 1 条串行切换用例，`docs/env_reference.md` 同步 | 本次提交 | 拍板记入 `decisions.md` |
 | 2026-12-14 | 流水并行日志改为安静模式 + 进度看板：`src/workers/__init__.py` 新增 `quiet_stream_logging`（ContextVar，随 `ContextPropagatingThreadPoolExecutor` 传入各步及其内部线程池），期间 `log_info` 只放行 ERROR/WARNING/GATE EXHAUSTED/GATE FALLBACK，`log_error` 按步计数；`run_streaming_stages` 开头打步骤顺序，每 `PIPELINE_STREAM_PROGRESS_SECONDS`（默认 30）打 `[进度 HH:MM:SS] 去重 N ✓ | 打分 N | … | 出错 N`，结束打每步处理/出错/用时。新增 1 条用例；本地 Postgres 全量 2173 passed（余 2 条 migration replay 需 dbmate）；ruff 全绿 | 本次提交 | 拍板记入 `decisions.md` |
 | 2026-12-14 | 修流水并行首版的死循环：用户发现日志里打分反复 `Skipped 10 LLM calls: 10 keyword exclusions`。排除稿写回后仍满足 `OR score IS NULL` 被每批取回。① 打分取数排除 `score_details.skip_reason='keyword_excluded'`（串行模式下它们也一直占着队首）；② 六步都接 `seen_ids`，同一条一轮最多处理一次，步骤必定收工、不被队首卡住的稿件挡住；external-filter/京内判定串行时也改为多取已尝试条数以越过卡住的行。新增真实 DB 用例与死循环回归用例；本地起 Postgres 全量 2172 passed，余 2 条 migration replay 需 dbmate（既有）；ruff 全绿 | 本次提交 | 坑记入 `pitfalls.md` |

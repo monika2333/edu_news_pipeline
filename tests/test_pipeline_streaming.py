@@ -360,3 +360,44 @@ def test_streaming_logs_only_errors_progress_and_summary(capsys) -> None:
     # 出了编排，日志恢复正常
     log_info("score", "OK after")
     assert "OK after" in capsys.readouterr().out
+
+
+def test_progress_output_works_on_a_gbk_console(monkeypatch) -> None:
+    """生产计划任务的控制台是 GBK：看板与汇总不能因编码报错（2026-12-14 ✓ 触发 UnicodeEncodeError）。"""
+    import io
+    import sys
+    import time
+
+    buffer = io.BytesIO()
+    console = io.TextIOWrapper(buffer, encoding="gbk", errors="strict")
+    monkeypatch.setattr(sys, "stdout", console)
+    pending = _Queue([1, 2])
+
+    def slow(limit: int) -> int:
+        batch = pending.take(limit)
+        time.sleep(0.03)
+        return len(batch)
+
+    import threading
+
+    thread_errors: list[BaseException] = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: thread_errors.append(args.exc_value))
+
+    def lagging(limit: int) -> int:
+        time.sleep(0.1)
+        return 0
+
+    outcomes = run_streaming_stages(
+        [StreamStage("score", slow, label="打分"), StreamStage("summarize", lagging, label="摘要")],
+        batch_size=1,
+        poll_seconds=0.01,
+        progress_seconds=0.02,
+    )
+    console.flush()
+    text = buffer.getvalue().decode("gbk")
+
+    assert all(outcome.succeeded for outcome in outcomes)
+    assert "[进度 " in text
+    assert thread_errors == []
+    assert "打分 2 √" in text
+    assert "打分：处理 2 条" in text

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import threading
 import traceback
 from dataclasses import dataclass
@@ -58,8 +59,26 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _emit(line: str) -> None:
+    """打印一行；控制台编码（Windows 计划任务下常是 GBK）写不出的字符替换掉。
+
+    这里的输出是旁路信息，任何打印失败都不能打断流水线或让看板线程退出。
+    """
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:
+        encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+        safe = line.encode(encoding, errors="replace").decode(encoding, errors="replace")
+        try:
+            print(safe, flush=True)
+        except Exception:  # 旁路输出，失败就算了
+            pass
+    except Exception:  # 旁路输出，失败就算了
+        pass
+
+
 def _say(message: str) -> None:
-    print(f"[流水并行] {message}", flush=True)
+    _emit(f"[流水并行] {message}")
 
 
 def _format_duration(seconds: float) -> str:
@@ -70,7 +89,9 @@ def _format_duration(seconds: float) -> str:
     return f"{secs}秒"
 
 
-_STATE_MARK = {"running": "", "done": " ✓", "failed": " ✗"}
+# 只用 GBK 也能编码的字符：生产计划任务的控制台是 GBK，✓/✗ 会抛
+# UnicodeEncodeError（2026-12-14 踩到，看板线程直接退出）。
+_STATE_MARK = {"running": "", "done": " √", "failed": " ×"}
 
 
 def _board_line(
@@ -102,7 +123,7 @@ def _print_summary(
         if outcome.error:
             first_line = outcome.error.strip().splitlines()[-1]
             line += f"，异常中止：{first_line}"
-        print(line, flush=True)
+        _emit(line)
 
 
 def run_streaming_stages(
@@ -181,7 +202,7 @@ def run_streaming_stages(
 
         def _board() -> None:
             while not stop_board.wait(progress_seconds):
-                print(_board_line(stages, live, log_state), flush=True)
+                _emit(_board_line(stages, live, log_state))
 
         board = threading.Thread(target=_board, name="stream-progress", daemon=True)
         board.start()

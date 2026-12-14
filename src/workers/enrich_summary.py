@@ -194,7 +194,11 @@ def _persist_completed(adapter: Any, results: dict[str, ArticleEnrichment]) -> t
     return completed, failed
 
 
-def run(limit: int = 500, *, concurrency: Optional[int] = None) -> None:
+def run(limit: int = 500, *, concurrency: Optional[int] = None) -> int:
+    """补全一批摘要的情感与来源，返回写回完成的篇数。
+
+    失败的文章不写库、下一批会再取到，所以只把完成的算作推进。
+    """
     settings = get_settings()
     source_aliases = get_business_config().source_aliases
     adapter = get_adapter()
@@ -213,7 +217,7 @@ def run(limit: int = 500, *, concurrency: Optional[int] = None) -> None:
         if not rows:
             log_info(WORKER, "No pending summary enrichments found.")
             log_summary(WORKER, ok=0, failed=0)
-            return
+            return 0
 
         log_info(
             WORKER,
@@ -236,6 +240,7 @@ def run(limit: int = 500, *, concurrency: Optional[int] = None) -> None:
             log_info(WORKER, "LLM timing averages: " + " ".join(timing_parts))
         log_info(WORKER, f"tasks: ok={task_success} failed={task_failed}")
         log_summary(WORKER, ok=completed, failed=failed)
+        return completed
 
 
 __all__ = ["run"]

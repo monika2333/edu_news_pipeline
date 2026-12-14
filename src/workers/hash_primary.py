@@ -303,20 +303,21 @@ def _process_grouping(
     return primary_updates, primary_rows, duplicate_count
 
 
-def run(limit: int = 200) -> None:
+def run(limit: int = 200) -> int:
+    """为一批抓取稿算哈希并归并 primary，返回写回特征的条数（0 表示没有可处理的）。"""
     adapter = get_adapter()
     with worker_session(WORKER, limit=limit):
         candidates = adapter.ingest.fetch_filtered_for_hashing(limit)
         if not candidates:
             log_summary(WORKER, ok=0, failed=0, skipped=0)
-            return
+            return 0
         log_info(WORKER, f"fetched {len(candidates)} filtered articles for hashing")
 
         feature_updates, article_info, skipped = _process_features(candidates)
 
         if not feature_updates:
             log_summary(WORKER, ok=0, failed=0, skipped=skipped)
-            return
+            return 0
 
         adapter.ingest.update_filtered_features(feature_updates)
 
@@ -333,6 +334,7 @@ def run(limit: int = 200) -> None:
             log_info(WORKER, f"primary articles prepared: {len(primary_rows)}")
         if duplicate_count:
             log_info(WORKER, f"duplicates linked: {duplicate_count}")
+        return hashed_count
 
 
 __all__ = ["run"]

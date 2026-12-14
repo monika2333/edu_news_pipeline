@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from src.adapters.db_postgres_core import get_adapter
+from src.config import get_settings
 from src.business_config import (
     business_config_context,
     get_business_config,
@@ -21,6 +22,7 @@ from src.workers.enrich_summary import run as run_enrich_summary
 from src.workers.external_filter import run as run_external_filter
 from src.workers.geo_classify import run as run_geo_classify
 from src.workers.hash_primary import run as run_hash_primary
+from src.workers.pipeline_streaming import StreamStage, run_streaming_stages
 from src.workers.score import run as run_score
 from src.workers.submission_dedup import run as run_submission_dedup
 from src.workers.summarize import run as run_summarize
@@ -254,6 +256,84 @@ STEP_REGISTRY: Dict[str, StepHandler] = {
 }
 
 
+# 可以流水并行的处理步骤：按状态取待处理行、逐批写库、返回推进条数。
+# 计划里连续出现两个及以上时，它们同时启动、逐批向下游传递（见
+# src/workers/pipeline_streaming.py）。crawl 与 submission-dedup 仍串行。
+# hash-primary 不调模型、单批便宜，批量至少 200（与串行默认一致）。
+HASH_PRIMARY_MIN_BATCH = 200
+STREAMABLE_STEPS: Dict[str, Callable[[int], StreamStage]] = {
+    "hash-primary": lambda size: StreamStage(
+        "hash-primary",
+        lambda n: run_hash_primary(limit=n),
+        batch_size=max(size, HASH_PRIMARY_MIN_BATCH),
+    ),
+    "score": lambda size: StreamStage("score", lambda n: run_score(limit=n)),
+    "summarize": lambda size: StreamStage("summarize", lambda n: run_summarize(limit=n)),
+    "enrich-summary": lambda size: StreamStage(
+        "enrich-summary", lambda n: run_enrich_summary(limit=n)
+    ),
+    "geo-classify": lambda size: StreamStage(
+        "geo-classify", lambda n: run_geo_classify(limit=n)
+    ),
+    "external-filter": lambda size: StreamStage(
+        "external-filter", lambda n: run_external_filter(limit=n)
+    ),
+}
+
+
+def _streaming_group_length(plan: Sequence[str], start: int) -> int:
+    """从 ``start`` 起连续可流水并行的步骤数；不足 2 个时返回 0（按串行跑）。"""
+    end = start
+    while end < len(plan) and plan[end] in STREAMABLE_STEPS:
+        end += 1
+    length = end - start
+    return length if length >= 2 else 0
+
+
+def _run_streaming_group(names: Sequence[str]) -> List[StepResult]:
+    settings = get_settings()
+    batch_size = settings.pipeline_stream_batch_size
+    stages = [STREAMABLE_STEPS[name](batch_size) for name in names]
+    outcomes = run_streaming_stages(
+        stages,
+        batch_size=batch_size,
+        poll_seconds=settings.pipeline_stream_poll_seconds,
+    )
+    return [
+        StepResult(
+            name=outcome.name,
+            status="success" if outcome.succeeded else "failed",
+            started_at=outcome.started_at,
+            finished_at=outcome.finished_at,
+            error=outcome.error,
+        )
+        for outcome in outcomes
+    ]
+
+
+def _run_single_step(name: str) -> tuple[StepResult, Dict[str, Any]]:
+    handler = STEP_REGISTRY[name]
+    step_started = _utcnow()
+    error_text: Optional[str] = None
+    artifacts: Dict[str, Any] = {}
+    try:
+        handler_result = handler()
+        if handler_result:
+            artifacts.update(handler_result)
+        status = "success"
+    except Exception as exc:  # pragma: no cover - defensive logging for manual runs
+        status = "failed"
+        error_text = "".join(traceback.format_exception(exc)).rstrip()
+    step_result = StepResult(
+        name=name,
+        status=status,
+        started_at=step_started,
+        finished_at=_utcnow(),
+        error=error_text,
+    )
+    return step_result, artifacts
+
+
 def run_pipeline_once(
     steps: Optional[Sequence[str]] = None,
     *,
@@ -288,49 +368,48 @@ def run_pipeline_once(
     had_failure = False
     error_summary: Optional[str] = None
 
+    streaming = get_settings().pipeline_streaming
+
     with business_config_context(business_config):
-        for index, name in enumerate(plan, start=1):
-            handler = STEP_REGISTRY[name]
-            step_started = _utcnow()
-            error_text: Optional[str] = None
-            artifacts: Dict[str, Any] = {}
-            try:
-                handler_result = handler()
-                if handler_result:
-                    artifacts.update(handler_result)
-                status = "success"
-            except Exception as exc:  # pragma: no cover - defensive logging for manual runs
-                status = "failed"
-                had_failure = True
-                error_text = "".join(traceback.format_exception(exc)).rstrip()
-            step_finished = _utcnow()
-            step_result = StepResult(
-                name=name,
-                status=status,
-                started_at=step_started,
-                finished_at=step_finished,
-                error=error_text,
-            )
-            result.steps.append(step_result)
-            if artifacts:
-                result.artifacts.update(artifacts)
-            _record_run_step(
-                metadata_adapter,
-                run_id=result.run_id,
-                order_index=index,
-                step=step_result,
-            )
+        position = 0
+        while position < len(plan):
+            group_length = _streaming_group_length(plan, position) if streaming else 0
+            if group_length:
+                step_results = _run_streaming_group(plan[position : position + group_length])
+                step_artifacts: Dict[str, Any] = {}
+            else:
+                single_result, step_artifacts = _run_single_step(plan[position])
+                step_results = [single_result]
 
-            if status != "success":
-                if error_text and not error_summary:
-                    first_line = error_text.splitlines()[0].strip()
-                    error_summary = first_line or f"{name} step failed"
-                elif not error_summary:
-                    error_summary = f"{name} step failed"
-                if not continue_on_error:
-                    break
+            group_failed = False
+            for offset, step_result in enumerate(step_results):
+                result.steps.append(step_result)
+                _record_run_step(
+                    metadata_adapter,
+                    run_id=result.run_id,
+                    order_index=position + offset + 1,
+                    step=step_result,
+                )
+                if step_result.status != "success":
+                    group_failed = True
+                    had_failure = True
+                    if not error_summary:
+                        first_line = (
+                            step_result.error.splitlines()[0].strip()
+                            if step_result.error
+                            else ""
+                        )
+                        error_summary = first_line or f"{step_result.name} step failed"
+            if step_artifacts:
+                result.artifacts.update(step_artifacts)
+            position += len(step_results)
 
-    result.finished_at = result.steps[-1].finished_at if result.steps else result.started_at
+            if group_failed and not continue_on_error:
+                break
+
+    result.finished_at = (
+        max(step.finished_at for step in result.steps) if result.steps else result.started_at
+    )
 
     if not had_failure:
         result.status = "success"

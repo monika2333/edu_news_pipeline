@@ -1,0 +1,255 @@
+from __future__ import annotations
+
+import threading
+from types import SimpleNamespace
+from typing import Any
+
+from scripts import run_pipeline_once as runner
+from src.workers.pipeline_streaming import StreamStage, run_streaming_stages
+
+
+class _Queue:
+    """线程安全的待处理队列，模拟按状态取行的数据库表。"""
+
+    def __init__(self, items: list[int] | None = None) -> None:
+        self._items = list(items or [])
+        self._lock = threading.Lock()
+
+    def put(self, items: list[int]) -> None:
+        with self._lock:
+            self._items.extend(items)
+
+    def take(self, limit: int) -> list[int]:
+        with self._lock:
+            batch = self._items[:limit]
+            del self._items[:limit]
+            return batch
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._items)
+
+
+def test_downstream_starts_before_upstream_finishes() -> None:
+    scored = _Queue()
+    upstream_pending = _Queue(list(range(30)))
+    summarized: list[int] = []
+    first_summary_seen = threading.Event()
+    upstream_finished_when_first_summary: list[bool] = []
+    upstream_done = threading.Event()
+
+    def score(limit: int) -> int:
+        batch = upstream_pending.take(limit)
+        if not batch:
+            upstream_done.set()
+            return 0
+        scored.put(batch)
+        # 第一批写入后等下游拿到再继续，证明下游不必等上游整步结束。
+        first_summary_seen.wait(timeout=2)
+        return len(batch)
+
+    def summarize(limit: int) -> int:
+        batch = scored.take(limit)
+        if batch and not first_summary_seen.is_set():
+            upstream_finished_when_first_summary.append(upstream_done.is_set())
+            first_summary_seen.set()
+        summarized.extend(batch)
+        return len(batch)
+
+    outcomes = run_streaming_stages(
+        [StreamStage("score", score), StreamStage("summarize", summarize)],
+        batch_size=10,
+        poll_seconds=0.01,
+    )
+
+    assert upstream_finished_when_first_summary == [False]
+    assert sorted(summarized) == list(range(30))
+    assert [outcome.name for outcome in outcomes] == ["score", "summarize"]
+    assert all(outcome.succeeded for outcome in outcomes)
+
+
+def test_three_stage_chain_drains_everything_in_order() -> None:
+    q0 = _Queue(list(range(25)))
+    q1 = _Queue()
+    q2 = _Queue()
+    done: list[int] = []
+
+    def mover(source: _Queue, target: Any) -> Any:
+        def _run(limit: int) -> int:
+            batch = source.take(limit)
+            if isinstance(target, _Queue):
+                target.put(batch)
+            else:
+                target.extend(batch)
+            return len(batch)
+
+        return _run
+
+    outcomes = run_streaming_stages(
+        [
+            StreamStage("a", mover(q0, q1)),
+            StreamStage("b", mover(q1, q2)),
+            StreamStage("c", mover(q2, done)),
+        ],
+        batch_size=4,
+        poll_seconds=0.01,
+    )
+
+    assert sorted(done) == list(range(25))
+    assert [outcome.progressed for outcome in outcomes] == [25, 25, 25]
+
+
+def test_stage_stops_when_only_requeued_items_remain() -> None:
+    calls = {"count": 0}
+
+    def stuck(limit: int) -> int:
+        # 模拟系统性错误/429：每次都取到同一批，但没有任何一篇离开队列。
+        calls["count"] += 1
+        return 0
+
+    outcomes = run_streaming_stages(
+        [StreamStage("upstream", lambda limit: 0), StreamStage("stuck", stuck)],
+        batch_size=5,
+        poll_seconds=0.01,
+    )
+
+    assert outcomes[1].succeeded
+    assert outcomes[1].progressed == 0
+    assert calls["count"] >= 1
+    assert calls["count"] < 50
+
+
+def test_failed_stage_does_not_block_downstream() -> None:
+    pending = _Queue([1, 2, 3])
+    drained: list[int] = []
+
+    def broken(limit: int) -> int:
+        raise RuntimeError("quota exhausted")
+
+    def downstream(limit: int) -> int:
+        batch = pending.take(limit)
+        drained.extend(batch)
+        return len(batch)
+
+    outcomes = run_streaming_stages(
+        [StreamStage("broken", broken), StreamStage("downstream", downstream)],
+        batch_size=2,
+        poll_seconds=0.01,
+    )
+
+    assert not outcomes[0].succeeded
+    assert "quota exhausted" in (outcomes[0].error or "")
+    assert outcomes[1].succeeded
+    assert drained == [1, 2, 3]
+
+
+def _adapter() -> Any:
+    class _Process:
+        def __init__(self) -> None:
+            self.steps: list[dict[str, Any]] = []
+            self.finishes: list[dict[str, Any]] = []
+
+        def record_pipeline_run_start(self, **_kwargs: Any) -> None:
+            return None
+
+        def record_pipeline_run_step(self, **kwargs: Any) -> None:
+            self.steps.append(kwargs)
+
+        def finalize_pipeline_run(self, **kwargs: Any) -> None:
+            self.finishes.append(kwargs)
+
+    app_config = SimpleNamespace(fetch_settings=lambda: [], fetch_enabled_accounts=lambda: [])
+    return SimpleNamespace(app_config=app_config, process=_Process())
+
+
+def _settings(streaming: bool) -> SimpleNamespace:
+    return SimpleNamespace(
+        pipeline_streaming=streaming,
+        pipeline_stream_batch_size=3,
+        pipeline_stream_poll_seconds=0.01,
+    )
+
+
+def _patch_runner(monkeypatch, streaming: bool, events: list[str]) -> None:
+    scoring = _Queue(list(range(7)))
+    summaries = _Queue()
+
+    def fake_score(limit: int = 500) -> int:
+        batch = scoring.take(limit)
+        summaries.put(batch)
+        events.append(f"score:{len(batch)}")
+        return len(batch)
+
+    def fake_summarize(limit: int = 500) -> int:
+        batch = summaries.take(limit)
+        events.append(f"summarize:{len(batch)}")
+        return len(batch)
+
+    monkeypatch.setattr(runner, "warn_legacy_config", lambda: [])
+    monkeypatch.setattr(runner, "load_business_config", lambda _adapter: _FakeConfig())
+    monkeypatch.setattr(runner, "get_settings", lambda: _settings(streaming))
+    monkeypatch.setattr(runner, "run_score", fake_score)
+    monkeypatch.setattr(runner, "run_summarize", fake_summarize)
+    monkeypatch.setattr(runner, "run_crawl", lambda *, sources: events.append("crawl") or [])
+    monkeypatch.setattr(
+        runner,
+        "run_submission_dedup",
+        lambda: events.append("dedup") or {"matches": 0},
+    )
+
+
+class _FakeConfig:
+    crawl_sources: tuple[str, ...] = ("toutiao",)
+
+    def snapshot(self) -> dict[str, Any]:
+        return {}
+
+
+def test_runner_streams_consecutive_processing_steps(monkeypatch) -> None:
+    events: list[str] = []
+    _patch_runner(monkeypatch, True, events)
+    adapter = _adapter()
+
+    result = runner.run_pipeline_once(
+        ["crawl", "score", "summarize", "submission-dedup"],
+        adapter=adapter,
+    )
+
+    assert result.status == "success"
+    assert [step.name for step in result.steps] == [
+        "crawl",
+        "score",
+        "summarize",
+        "submission-dedup",
+    ]
+    assert [step["order_index"] for step in adapter.process.steps] == [1, 2, 3, 4]
+    assert events[0] == "crawl"
+    assert events[-1] == "dedup"
+    summarized = sum(
+        int(event.split(":")[1]) for event in events if event.startswith("summarize:")
+    )
+    assert summarized == 7
+    # 小批推进：打分分多批（3+3+1），不是一次性 500 条。
+    assert [e for e in events if e.startswith("score:")][:3] == ["score:3", "score:3", "score:1"]
+
+
+def test_runner_can_switch_back_to_serial(monkeypatch) -> None:
+    events: list[str] = []
+    _patch_runner(monkeypatch, False, events)
+
+    result = runner.run_pipeline_once(
+        ["crawl", "score", "summarize", "submission-dedup"],
+        adapter=_adapter(),
+    )
+
+    assert result.status == "success"
+    assert events == ["crawl", "score:7", "summarize:7", "dedup"]
+
+
+def test_single_streamable_step_runs_serially(monkeypatch) -> None:
+    events: list[str] = []
+    _patch_runner(monkeypatch, True, events)
+
+    runner.run_pipeline_once(["score"], adapter=_adapter())
+
+    assert events == ["score:7"]

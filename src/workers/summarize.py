@@ -31,6 +31,10 @@ class SummaryStats:
     success: int = 0
     failed: int = 0
     skipped: int = 0
+    # 已提交但因系统性错误/429 退回待处理的篇数：它们没有离开队列。
+    requeued: int = 0
+    # 正文为空、直接标 failed 的篇数（计入 skipped，但已离开队列）。
+    empty_marked: int = 0
     summary_seconds: float = 0.0
     failure_ids: list[str] = field(default_factory=list)
 
@@ -76,6 +80,7 @@ def _submit_article(
         return None
     if not _content_from_row(article):
         stats.skipped += 1
+        stats.empty_marked += 1
         adapter.news_summaries.mark_failed(article_id, message="empty content")
         return None
     attempt_count = int(article.get("summary_fail_count") or 0) + 1
@@ -106,6 +111,7 @@ def _process_result(
             # mark_attempt 在提交前就把 summary_fail_count 加了 1；系统性
             # 错误不改变文章状态，把这 1 退回去且不调 mark_failed。
             adapter.news_summaries.refund_attempt(article_id)
+            stats.requeued += 1
             if alert is not None:
                 alert.notify(exc)
             return
@@ -114,6 +120,7 @@ def _process_result(
             # 计数、不标 failed，文章保持待处理等下一轮。不逐篇告警，整轮
             # 无一成功时由 finish_run 提醒一次。
             adapter.news_summaries.refund_attempt(article_id)
+            stats.requeued += 1
             if alert is not None:
                 alert.record_rate_limit(exc)
             return
@@ -132,7 +139,12 @@ def run(
     limit: int = 500,
     *,
     concurrency: Optional[int] = None,
-) -> None:
+) -> int:
+    """生成一批摘要，返回本批推进的篇数（供流水并行编排判断队列是否已空）。
+
+    推进 = 成功 + 计入失败次数的失败 + 空正文标 failed；系统性错误与 429
+    退回待处理的不算，避免同一批卡住的文章让编排误以为还在推进。
+    """
     settings = get_settings()
     adapter = get_adapter()
     limit_value = _resolve_limit(limit, settings.process_limit)
@@ -147,7 +159,7 @@ def run(
         if not rows:
             log_info(WORKER, "No pending summaries found.")
             log_summary(WORKER, ok=0, failed=0)
-            return
+            return 0
 
         stats = SummaryStats()
         alert = SystematicErrorAlert(operation="summarize", worker=WORKER)
@@ -202,6 +214,7 @@ def run(
         )
         if stats.failure_ids:
             log_info(WORKER, f"failed ids: {', '.join(stats.failure_ids)}")
+        return stats.success + stats.failed - stats.requeued + stats.empty_marked
 
 
 __all__ = ["run"]

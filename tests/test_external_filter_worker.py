@@ -396,7 +396,9 @@ def _run_external_filter(
     monkeypatch.setattr(external_filter, "load_active_prompts", lambda adapter: prompts)
     monkeypatch.setattr(external_filter, "call_external_filter_model", fail_call)
 
-    external_filter.run(limit=None, concurrency=2)
+    progressed = external_filter.run(limit=None, concurrency=2)
+    # 系统性错误/429 都留在待处理，不算推进
+    assert progressed == 0
     return adapter, alerts
 
 

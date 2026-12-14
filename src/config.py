@@ -215,6 +215,9 @@ class Settings:
     process_limit: Optional[int]
     default_concurrency: int
     summary_concurrency: int
+    pipeline_streaming: bool
+    pipeline_stream_batch_size: int
+    pipeline_stream_poll_seconds: float
     console_basic_username: Optional[str]
     console_basic_password: Optional[str]
     console_api_token: Optional[str]
@@ -366,6 +369,15 @@ def get_settings() -> Settings:
     process_limit = _optional_int(os.getenv("PROCESS_LIMIT"))
     default_concurrency = _optional_int(os.getenv("CONCURRENCY")) or 50
     summary_concurrency = _optional_int(os.getenv("SUMMARY_CONCURRENCY")) or default_concurrency
+    pipeline_streaming = _bool_from_env(os.getenv("PIPELINE_STREAMING"), default=True)
+    pipeline_stream_batch_size = max(
+        1,
+        _optional_int(os.getenv("PIPELINE_STREAM_BATCH_SIZE")) or default_concurrency,
+    )
+    pipeline_stream_poll_seconds = max(
+        1,
+        _optional_int(os.getenv("PIPELINE_STREAM_POLL_SECONDS")) or 5,
+    )
 
     def _resolve_path(env_value: Optional[str], *, default: Path) -> Path:
         if env_value:
@@ -504,6 +516,9 @@ def get_settings() -> Settings:
         process_limit=process_limit,
         default_concurrency=default_concurrency,
         summary_concurrency=summary_concurrency,
+        pipeline_streaming=pipeline_streaming,
+        pipeline_stream_batch_size=pipeline_stream_batch_size,
+        pipeline_stream_poll_seconds=float(pipeline_stream_poll_seconds),
         console_basic_username=console_basic_username,
         console_basic_password=console_basic_password,
         console_api_token=console_api_token,

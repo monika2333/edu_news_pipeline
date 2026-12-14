@@ -372,7 +372,12 @@ def _process_gate_backlog(
     return totals
 
 
-def run(limit: int = 500, *, concurrency: Optional[int] = None) -> None:
+def run(limit: int = 500, *, concurrency: Optional[int] = None) -> int:
+    """京内外分流 + 京内二次判定一批，返回本批推进的篇数。
+
+    推进 = 本地分流写回 + 二次判定有结论/兜底/计入失败次数；系统性错误与
+    429 文章原样留在待处理，不算推进。
+    """
     settings = get_settings()
     adapter = get_adapter()
     limit_value = limit if limit and limit > 0 else None
@@ -431,6 +436,7 @@ def run(limit: int = 500, *, concurrency: Optional[int] = None) -> None:
             failed=local_stats.failed + gate_failures + systematic + rate_limited,
             skipped=local_stats.skipped or None,
         )
+        return completed + local_stats.staged_gate + gate_failures
 
 
 __all__ = ["run"]

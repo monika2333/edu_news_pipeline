@@ -62,8 +62,9 @@ def test_sentiment_and_source_are_independent_concurrent_requests(monkeypatch) -
     monkeypatch.setattr(enrich_summary, "detect_source", detect)
 
     with business_config_context(make_endpoint_config()):
-        enrich_summary.run(limit=1, concurrency=2)
+        progressed = enrich_summary.run(limit=1, concurrency=2)
 
+    assert progressed == 1
     assert adapter.completed == [("article-1", "positive", 0.9, "测试媒体")]
 
 
@@ -82,8 +83,9 @@ def test_failed_request_keeps_entire_enrichment_pending(monkeypatch) -> None:
     )
 
     with business_config_context(make_endpoint_config()):
-        enrich_summary.run(limit=1, concurrency=2)
+        progressed = enrich_summary.run(limit=1, concurrency=2)
 
+    assert progressed == 0
     assert adapter.completed == []
 
 

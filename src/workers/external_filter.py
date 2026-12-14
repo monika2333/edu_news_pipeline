@@ -74,6 +74,7 @@ def _process_external_filter_batch(
     remaining_limit: Optional[int],
     prompts: Mapping[str, PromptTemplate],
     alert: Optional[SystematicErrorAlert] = None,
+    requeued_ids: Optional[list[str]] = None,
 ) -> tuple[int, int, int]:
     processed = 0
     failed = 0
@@ -126,6 +127,8 @@ def _process_external_filter_batch(
                     exc,
                 )
                 session_alert.notify(exc)
+                if requeued_ids is not None:
+                    requeued_ids.append(candidate.article_id)
                 continue
             if is_rate_limit_llm_error(exc):
                 # 429 限流是接入点侧的瞬时负载问题，与文章内容无关：同样不占
@@ -139,6 +142,8 @@ def _process_external_filter_batch(
                     exc,
                 )
                 session_alert.record_rate_limit(exc)
+                if requeued_ids is not None:
+                    requeued_ids.append(candidate.article_id)
                 continue
             new_fail_count = candidate.external_filter_fail_count + 1
             adapter.process.mark_external_filter_failure(
@@ -151,7 +156,11 @@ def _process_external_filter_batch(
     return processed, failed, filter_ready
 
 
-def run(limit: Optional[int] = None, concurrency: Optional[int] = None) -> None:
+def run(limit: Optional[int] = None, concurrency: Optional[int] = None) -> int:
+    """京外/京内重要性过滤，返回本批推进的篇数。
+
+    推进 = 有结论的 + 计入失败次数的失败；系统性错误与 429 留在待处理的不算。
+    """
     settings = get_settings()
     adapter = get_adapter()
     batch_size = settings.external_filter_batch_size
@@ -174,6 +183,7 @@ def run(limit: Optional[int] = None, concurrency: Optional[int] = None) -> None:
 
     with worker_session(WORKER, limit=limit):
         attempted_article_ids: set[str] = set()
+        requeued_ids: list[str] = []
         alert = SystematicErrorAlert(operation="external_filter", worker=WORKER)
         with ContextPropagatingThreadPoolExecutor(max_workers=workers) as executor:
             while True:
@@ -212,6 +222,7 @@ def run(limit: Optional[int] = None, concurrency: Optional[int] = None) -> None:
                     remaining,
                     prompts,
                     alert=alert,
+                    requeued_ids=requeued_ids,
                 )
                 total_processed += processed
                 total_failed += failed
@@ -224,6 +235,7 @@ def run(limit: Optional[int] = None, concurrency: Optional[int] = None) -> None:
         alert.finish_run(succeeded=total_processed)
         log_info(WORKER, f"Promoted {filter_ready} articles to ready_for_export")
         log_summary(WORKER, ok=total_processed, failed=total_failed)
+        return total_processed + total_failed - len(requeued_ids)
 
 
 __all__ = ["run"]

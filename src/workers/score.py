@@ -298,7 +298,12 @@ def _prepare_updates(
     return updates, promotion_payloads
 
 
-def run(limit: int = 500, *, concurrency: Optional[int] = None) -> None:
+def run(limit: int = 500, *, concurrency: Optional[int] = None) -> int:
+    """打分一批待评分的 primary 文章，返回本批写回状态的条数。
+
+    返回值供流水并行编排判断「这一批有没有推进」：成功与失败都会改写
+    状态、离开待评分队列，所以都算推进；为 0 表示队列已空。
+    """
     settings = get_settings()
     adapter = get_adapter()
     threshold = getattr(settings, "score_promotion_threshold", 60)
@@ -307,7 +312,7 @@ def run(limit: int = 500, *, concurrency: Optional[int] = None) -> None:
         rows = adapter.process.fetch_primary_for_scoring(limit)
         if not rows:
             log_info(WORKER, "No primary articles pending relevance scoring.")
-            return
+            return 0
 
         workers = concurrency or settings.default_concurrency or 5
         workers = max(1, workers)
@@ -355,6 +360,7 @@ def run(limit: int = 500, *, concurrency: Optional[int] = None) -> None:
         failed_count = len(failures)
         skipped = len(rows) - success_count - failed_count
         log_summary(WORKER, ok=success_count, failed=failed_count, skipped=skipped or None)
+        return len(updates)
 
 
 __all__ = ["run"]

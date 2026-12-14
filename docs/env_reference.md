@@ -222,6 +222,25 @@ CONCURRENCY=50
 SUMMARY_CONCURRENCY=50
 ```
 
+流水并行（`scripts/run_pipeline_once.py`，每小时任务与控制台手动运行都走这里）：
+计划里连续的处理步骤（hash-primary、score、summarize、enrich-summary、geo-classify、
+external-filter）同时启动，各自按小批取待处理、处理完立刻写库再取下一批，下游不必等上游整步
+结束；某步在上游全部结束且自己再取一批没有推进时收工，一轮里清空积压，不再受每步默认 500 条
+（hash-primary 200 条）的单轮上限。crawl 与 submission-dedup 仍在前后串行。
+
+```env
+# 默认开启；设为 0/false 退回逐步串行（每步单轮默认上限照旧）
+PIPELINE_STREAMING=1
+# 每步每批取多少条；默认跟随 CONCURRENCY（hash-primary 至少 200）。越小交接越快
+PIPELINE_STREAM_BATCH_SIZE=
+# 上游未结束、本步暂时无事可做时，隔多少秒再取（上游一结束会立即再取）
+PIPELINE_STREAM_POLL_SECONDS=5
+```
+
+注意：并行时各步各自使用 `CONCURRENCY`（摘要、补全摘要用 `SUMMARY_CONCURRENCY`），
+所有步骤都满载时打到模型的并发约为单步的 5 倍；想维持原来的总并发，按步数折算调小。
+`PROCESS_LIMIT` 仍对每一批生效。
+
 评分和重要性阈值：
 
 ```env

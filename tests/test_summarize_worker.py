@@ -141,8 +141,9 @@ def test_summary_failure_is_terminal_on_third_worker_attempt(monkeypatch) -> Non
         lambda article: (_ for _ in ()).throw(RuntimeError("boom")),
     )
 
-    summarize.run(limit=1, concurrency=1)
+    progressed = summarize.run(limit=1, concurrency=1)
 
+    assert progressed == 1
     assert adapter.completed == []
     assert adapter.failed == ["article-1"]
     assert adapter.refunded == []
@@ -163,8 +164,10 @@ def test_systematic_error_refunds_attempt_and_never_marks_failed(
     )
     _record_alerts(monkeypatch)
 
-    summarize.run(limit=1, concurrency=1)
+    progressed = summarize.run(limit=1, concurrency=1)
 
+    # 系统性错误退回待处理，不算推进，流水并行才能在上游结束后收工
+    assert progressed == 0
     assert adapter.attempted == ["article-1"]
     assert adapter.refunded == ["article-1"]
     assert adapter.counts == {"article-1": 2}
@@ -297,8 +300,9 @@ def test_rate_limit_with_some_success_does_not_alert(monkeypatch) -> None:
     monkeypatch.setattr(summarize, "summarise", flaky)
     alerts = _record_alerts(monkeypatch)
 
-    summarize.run(limit=2, concurrency=1)
+    progressed = summarize.run(limit=2, concurrency=1)
 
+    assert progressed == 1
     assert adapter.refunded == ["article-1"]
     assert adapter.failed == []
     assert [item[0] for item in adapter.completed] == ["article-0"]

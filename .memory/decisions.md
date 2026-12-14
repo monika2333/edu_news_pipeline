@@ -76,6 +76,7 @@
 ## 流程与工程
 
 - **整点流水线处理步骤默认流水并行（2026-12-14 拍板）**：起因是接入点欠费/故障后积压一大批，原先逐步串行 + 打分整批做完才写库，摘要一直显示 0 条、每步单轮又只处理 500 条。现在 `run_pipeline_once` 把计划里连续的 hash-primary/score/summarize/enrich-summary/geo-classify/external-filter 同时启动、按小批逐批写库传给下游，一轮清空积压；crawl、submission-dedup 仍前后串行。用户选「设为默认」而非只在追积压时手动开；`PIPELINE_STREAMING=0` 可退回串行。并发按步各算，想维持原总并发要按步数折算调小 `CONCURRENCY`（用户已知晓）。
+- **流水并行期间日志用安静模式（2026-12-14 拍板）**：六步交错输出让用户「看得晕」。并行期间不打逐条 OK、每批 start/result/finished、空批次提示，只留出错行与 WARNING/GATE EXHAUSTED/GATE FALLBACK，每 30 秒一行进度看板、结束一张每步汇总。用户明确**不要单独的明细日志文件**（出问题去库里查）；别为了排查方便把逐条明细加回主日志或另存文件。串行模式输出不变。
 - **合并优先 ff-only；不能快进时直接普通 merge**（2026-10-20 修订，取代 2026-10-08 的强制 ff-only）：能快进就 `git merge --ff-only`；真分叉时普通 `git merge`、产生 merge commit 可以接受，**不要为了 ff-only 额外 rebase 分支**。合并后仍必须跑主仓库全量 pytest（见 workflow.md）。
 - **委托书式任务流程**：文件范围硬约束 + 必做变异测试（见 workflow.md）。
 - **记忆只在 main 合并后更新并单独提交**：worktree 内 `.memory/` 只读；完整规则见 `.memory/README.md`「维护规则」第 2 条（2026-10-20 拍板）。

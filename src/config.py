@@ -218,6 +218,7 @@ class Settings:
     pipeline_streaming: bool
     pipeline_stream_batch_size: int
     pipeline_stream_poll_seconds: float
+    pipeline_stream_progress_seconds: float
     console_basic_username: Optional[str]
     console_basic_password: Optional[str]
     console_api_token: Optional[str]
@@ -378,6 +379,10 @@ def get_settings() -> Settings:
         1,
         _optional_int(os.getenv("PIPELINE_STREAM_POLL_SECONDS")) or 5,
     )
+    pipeline_stream_progress_seconds = max(
+        5,
+        _optional_int(os.getenv("PIPELINE_STREAM_PROGRESS_SECONDS")) or 30,
+    )
 
     def _resolve_path(env_value: Optional[str], *, default: Path) -> Path:
         if env_value:
@@ -519,6 +524,7 @@ def get_settings() -> Settings:
         pipeline_streaming=pipeline_streaming,
         pipeline_stream_batch_size=pipeline_stream_batch_size,
         pipeline_stream_poll_seconds=float(pipeline_stream_poll_seconds),
+        pipeline_stream_progress_seconds=float(pipeline_stream_progress_seconds),
         console_basic_username=console_basic_username,
         console_basic_password=console_basic_password,
         console_api_token=console_api_token,

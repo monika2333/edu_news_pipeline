@@ -2,9 +2,10 @@
 
 from concurrent.futures import Future, ThreadPoolExecutor as _ThreadPoolExecutor
 from contextlib import contextmanager
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
+from threading import Lock
 from time import perf_counter
-from typing import Any, Callable, Iterable, Optional, TypeVar
+from typing import Any, Callable, Iterable, Iterator, Optional, TypeVar
 
 
 _T = TypeVar("_T")
@@ -56,11 +57,57 @@ def take_unseen(
     return picked
 
 
+class StreamLogState:
+    """流水并行期间的安静日志：只统计各步出错条数，供进度看板展示。"""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._errors: dict[str, int] = {}
+
+    @staticmethod
+    def _key(worker: str) -> str:
+        return worker.replace("-", "_")
+
+    def record_error(self, worker: str) -> None:
+        key = self._key(worker)
+        with self._lock:
+            self._errors[key] = self._errors.get(key, 0) + 1
+
+    def errors_for(self, worker: str) -> int:
+        with self._lock:
+            return self._errors.get(self._key(worker), 0)
+
+
+_STREAM_LOG: ContextVar[Optional[StreamLogState]] = ContextVar("stream_log", default=None)
+
+# 安静模式下仍要显示的 log_info：出错与需要人工留意的告警。逐条 OK、
+# start/finished、每批 result 汇总、空批次提示一律不打——六步交错输出时
+# 这些行让日志无法阅读（2026-12-14 用户拍板，不另存明细文件）。
+_QUIET_KEEP_PREFIXES = ("ERROR", "WARNING", "GATE EXHAUSTED", "GATE FALLBACK")
+
+
+@contextmanager
+def quiet_stream_logging() -> Iterator[StreamLogState]:
+    """在本上下文（及经 ContextPropagatingThreadPoolExecutor 派生的线程）里启用安静日志。"""
+
+    state = StreamLogState()
+    token = _STREAM_LOG.set(state)
+    try:
+        yield state
+    finally:
+        _STREAM_LOG.reset(token)
+
+
 def log_info(worker: str, message: str) -> None:
+    if _STREAM_LOG.get() is not None and not message.startswith(_QUIET_KEEP_PREFIXES):
+        return
     print(f"[{worker}] {message}")
 
 
 def log_error(worker: str, item: str, error: Exception) -> None:
+    state = _STREAM_LOG.get()
+    if state is not None:
+        state.record_error(worker)
     log_info(worker, f"ERROR {item}: {error}")
 
 
@@ -89,6 +136,8 @@ __all__ = [
     "log_error",
     "log_info",
     "log_summary",
+    "quiet_stream_logging",
+    "StreamLogState",
     "take_unseen",
     "worker_session",
 ]

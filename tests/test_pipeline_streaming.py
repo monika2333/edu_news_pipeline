@@ -167,6 +167,7 @@ def _settings(streaming: bool) -> SimpleNamespace:
         pipeline_streaming=streaming,
         pipeline_stream_batch_size=3,
         pipeline_stream_poll_seconds=0.01,
+        pipeline_stream_progress_seconds=30.0,
     )
 
 
@@ -327,3 +328,49 @@ def test_take_unseen_skips_rows_stuck_at_the_queue_head() -> None:
     assert picked == ["c", "d"]
     assert seen == {"a", "b", "c", "d"}
     assert take_unseen(["a", "z"], None, 1, key=lambda row: row) == ["a", "z"]
+
+
+def test_streaming_logs_only_errors_progress_and_summary(capsys) -> None:
+    """并行期间只显示出错行、进度看板和收尾汇总（2026-12-14 用户反馈日志太乱）。"""
+    import time
+
+    from src.workers import ContextPropagatingThreadPoolExecutor, log_error, log_info, log_summary, worker_session
+
+    pending = _Queue([1, 2, 3])
+
+    def noisy(limit: int) -> int:
+        with worker_session("score", limit=limit):
+            batch = pending.take(limit)
+            if not batch:
+                log_info("score", "No primary articles pending relevance scoring.")
+                log_summary("score", ok=0, failed=0)
+                return 0
+            # worker 内部再开线程池，安静设置也要传进去
+            with ContextPropagatingThreadPoolExecutor(max_workers=2) as pool:
+                pool.submit(log_info, "score", f"OK {batch[0]}: raw=40").result()
+            log_error("score", f"article-{batch[0]}", RuntimeError("boom"))
+            log_info("score", "WARNING something worth a look")
+            log_summary("score", ok=len(batch), failed=1)
+            time.sleep(0.03)
+            return len(batch)
+
+    outcomes = run_streaming_stages(
+        [StreamStage("score", noisy, label="打分")],
+        batch_size=1,
+        poll_seconds=0.01,
+        progress_seconds=0.02,
+    )
+    out = capsys.readouterr().out
+
+    assert "OK 1" not in out
+    assert "start" not in out
+    assert "result:" not in out
+    assert "No primary articles" not in out
+    assert "[score] ERROR article-1: boom" in out
+    assert "[score] WARNING something worth a look" in out
+    assert "[进度 " in out and "打分 " in out and "出错 " in out
+    assert "打分：处理 3 条，出错 3 条" in out
+    assert outcomes[0].errors_logged == 3
+    # 出了编排，日志恢复正常
+    log_info("score", "OK after")
+    assert "OK after" in capsys.readouterr().out

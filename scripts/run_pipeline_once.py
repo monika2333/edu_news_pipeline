@@ -270,23 +270,28 @@ def _hash_primary_stage(size: int) -> StreamStage:
         "hash-primary",
         lambda n: run_hash_primary(limit=n, seen_ids=seen),
         batch_size=max(size, HASH_PRIMARY_MIN_BATCH),
+        label="去重",
     )
 
 
 def _score_stage(_size: int) -> StreamStage:
     seen: set[str] = set()
-    return StreamStage("score", lambda n: run_score(limit=n, seen_ids=seen))
+    return StreamStage("score", lambda n: run_score(limit=n, seen_ids=seen), label="打分")
 
 
 def _summarize_stage(_size: int) -> StreamStage:
     seen: set[str] = set()
-    return StreamStage("summarize", lambda n: run_summarize(limit=n, seen_ids=seen))
+    return StreamStage(
+        "summarize", lambda n: run_summarize(limit=n, seen_ids=seen), label="摘要"
+    )
 
 
 def _enrich_summary_stage(_size: int) -> StreamStage:
     seen: set[str] = set()
     return StreamStage(
-        "enrich-summary", lambda n: run_enrich_summary(limit=n, seen_ids=seen)
+        "enrich-summary",
+        lambda n: run_enrich_summary(limit=n, seen_ids=seen),
+        label="补全摘要",
     )
 
 
@@ -296,13 +301,16 @@ def _geo_classify_stage(_size: int) -> StreamStage:
     return StreamStage(
         "geo-classify",
         lambda n: run_geo_classify(limit=n, seen_ids=route_seen, gate_seen_ids=gate_seen),
+        label="京内外判定",
     )
 
 
 def _external_filter_stage(_size: int) -> StreamStage:
     seen: set[str] = set()
     return StreamStage(
-        "external-filter", lambda n: run_external_filter(limit=n, seen_ids=seen)
+        "external-filter",
+        lambda n: run_external_filter(limit=n, seen_ids=seen),
+        label="重要性过滤",
     )
 
 
@@ -333,6 +341,7 @@ def _run_streaming_group(names: Sequence[str]) -> List[StepResult]:
         stages,
         batch_size=batch_size,
         poll_seconds=settings.pipeline_stream_poll_seconds,
+        progress_seconds=settings.pipeline_stream_progress_seconds,
     )
     return [
         StepResult(

@@ -9,6 +9,7 @@ from psycopg.rows import dict_row
 
 from src.adapters.db_postgres_ingest import (
     get_raw_articles_missing_content,
+    get_recent_raw_ids_pending_detail,
     get_seen_raw_tokens,
 )
 from src.config import get_settings
@@ -118,3 +119,26 @@ def test_missing_content_without_ids_skips_the_query(
     with raw_articles_conn.cursor() as cur:
         assert get_raw_articles_missing_content(cur, []) == set()
         assert get_raw_articles_missing_content(cur, empty_ids) == set()
+
+
+def test_recent_pending_detail_only_returns_unfetched_rows_inside_window(
+    raw_articles_conn: psycopg.Connection,
+) -> None:
+    """窗口按 created_at 算：老的空正文稿不放回列表，抓过的稿不重试。"""
+
+    with raw_articles_conn.cursor() as cur:
+        cur.execute(
+            "UPDATE raw_articles SET created_at = now() - interval '7 hours'"
+            " WHERE article_id = 'blank-never-fetched'"
+        )
+        # fetched_at 每轮 upsert 都会刷新，不能用它判断新旧。
+        cur.execute(
+            "UPDATE raw_articles SET fetched_at = now()"
+            " WHERE article_id = 'blank-never-fetched'"
+        )
+        assert get_recent_raw_ids_pending_detail(cur, 6) == {"never-fetched"}
+        assert get_recent_raw_ids_pending_detail(cur, 8) == {
+            "never-fetched",
+            "blank-never-fetched",
+        }
+        assert get_recent_raw_ids_pending_detail(cur, 0) == set()

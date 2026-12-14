@@ -98,7 +98,7 @@ submitted_reports ──► submitted_report_items ──► 回链到 news_summ
 
 `raw_articles` 的抓取分两步：先写列表信息（`upsert_raw_feed_rows`），再补正文（`update_raw_article_details`，同时写 `detail_fetched_at`）。
 
-> **`detail_fetched_at` 标记「详情是否成功抓过」。** `crawl` 的详情补抓只挑「正文为空且 `detail_fetched_at` 为空」的行：抓取失败（5xx、超时、解析报错）不会写这一列，下一轮自动重试；已经抓过但正文确实为空的稿（例如晚报的纯图片版面、只有视频的页面）写了这一列，不再反复抓。任何新的入库路径都必须遵守这个两阶段约定——写正文时同时写 `detail_fetched_at`，否则该行会一直停在「没抓过」的状态，容易被当成待补抓。
+> **`detail_fetched_at` 标记「详情是否成功抓过」。** `crawl` 的详情补抓只挑「正文为空且 `detail_fetched_at` 为空」的行：抓取失败（5xx、超时、解析报错）不会写这一列，下一轮自动重试；已经抓过但正文确实为空的稿（例如晚报的纯图片版面、只有视频的页面）写了这一列，不再反复抓。头条、腾讯等按 `existing_ids` 在列表阶段跳过已入库稿的来源，靠 `get_recent_raw_ids_pending_detail` 把**入库（`created_at`）6 小时内**仍「正文为空且 `detail_fetched_at` 为空」的行从 `existing_ids` 里减掉，下一轮重新列出、补抓；过了窗口仍失败的稿不再重试（窗口即重试上限，也避免把存量空正文老稿放回列表打断连续命中停止）。任何新的入库路径都必须遵守这个两阶段约定——写正文时同时写 `detail_fetched_at`，否则该行会一直停在「没抓过」的状态，容易被当成待补抓。
 
 ### 阶段 2：去重与选主（`hash-primary`）
 

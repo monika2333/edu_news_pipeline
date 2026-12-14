@@ -9,8 +9,10 @@ from src.workers import crawl_sources
 
 
 class _Ingest:
-    def __init__(self, *, missing_ids: set[str]) -> None:
+    def __init__(self, *, missing_ids: set[str], pending_ids: Optional[set[str]] = None) -> None:
         self.missing_ids = missing_ids
+        self.pending_ids = pending_ids or set()
+        self.pending_windows: list[float] = []
         self.feed_rows: list[dict[str, Any]] = []
         self.detail_rows: list[dict[str, Any]] = []
         self.filtered_rows: list[dict[str, Any]] = []
@@ -19,6 +21,10 @@ class _Ingest:
     @staticmethod
     def get_existing_raw_ids() -> set[str]:
         return {"already-listed"}
+
+    def get_recent_raw_ids_pending_detail(self, within_hours: float) -> set[str]:
+        self.pending_windows.append(within_hours)
+        return set(self.pending_ids)
 
     def upsert_raw_feed_rows(self, rows: Sequence[dict[str, Any]]) -> int:
         self.feed_rows = list(rows)
@@ -38,8 +44,8 @@ class _Ingest:
 
 
 class _Adapter:
-    def __init__(self, *, missing_ids: set[str]) -> None:
-        self.ingest = _Ingest(missing_ids=missing_ids)
+    def __init__(self, *, missing_ids: set[str], pending_ids: Optional[set[str]] = None) -> None:
+        self.ingest = _Ingest(missing_ids=missing_ids, pending_ids=pending_ids)
 
 
 def _prepare_feed(item: str, _fetched_at: datetime) -> tuple[str, dict[str, Any]]:
@@ -82,6 +88,78 @@ def test_shared_flow_fetches_only_missing_content_and_counts_duplicates() -> Non
     assert [row["article_id"] for row in adapter.ingest.feed_rows] == ["first", "second"]
     assert [row["article_id"] for row in adapter.ingest.detail_rows] == ["first"]
     assert [row["article_id"] for row in adapter.ingest.filtered_rows] == ["first"]
+
+
+def test_recent_failed_detail_is_listed_again_and_retried(monkeypatch) -> None:
+    """详情失败的稿已在库里，但近期没抓成功：不算已存在，下一轮重新列出并补抓。"""
+
+    class _PendingIngest(_Ingest):
+        @staticmethod
+        def get_existing_raw_ids() -> set[str]:
+            return {"already-listed", "failed-recently"}
+
+    adapter = _Adapter(missing_ids={"failed-recently"})
+    adapter.ingest = _PendingIngest(missing_ids={"failed-recently"}, pending_ids={"failed-recently"})
+    received_existing_ids: set[str] = set()
+
+    def list_items(_limit: Optional[int], existing_ids: set[str]) -> list[str]:
+        received_existing_ids.update(existing_ids)
+        return [item for item in ["failed-recently", "already-listed"] if item not in existing_ids]
+
+    stats = crawl_sources._run_source_flow(
+        adapter=adapter,
+        flow=crawl_sources.SourceFlow(
+            source="test",
+            display_name="Test",
+            list_items=list_items,
+            prepare_feed=_prepare_feed,
+            fetch_detail=_detail_row,
+        ),
+        keywords=["education"],
+        remaining_limit=10,
+    )
+
+    assert received_existing_ids == {"already-listed"}
+    assert adapter.ingest.pending_windows == [crawl_sources.DETAIL_RETRY_WINDOW_HOURS]
+    assert [row["article_id"] for row in adapter.ingest.detail_rows] == ["failed-recently"]
+    assert stats["ok"] == 1
+
+
+def test_pending_detail_query_failure_keeps_full_existing_ids(monkeypatch) -> None:
+    errors: list[str] = []
+    monkeypatch.setattr(
+        crawl_sources,
+        "log_error",
+        lambda _worker, context, _exc: errors.append(context),
+    )
+
+    class _BrokenPendingIngest(_Ingest):
+        def get_recent_raw_ids_pending_detail(self, within_hours: float) -> set[str]:
+            raise RuntimeError("db down")
+
+    adapter = _Adapter(missing_ids=set())
+    adapter.ingest = _BrokenPendingIngest(missing_ids=set())
+    received_existing_ids: set[str] = set()
+
+    def list_items(_limit: Optional[int], existing_ids: set[str]) -> list[str]:
+        received_existing_ids.update(existing_ids)
+        return []
+
+    crawl_sources._run_source_flow(
+        adapter=adapter,
+        flow=crawl_sources.SourceFlow(
+            source="test",
+            display_name="Test",
+            list_items=list_items,
+            prepare_feed=_prepare_feed,
+            fetch_detail=_detail_row,
+        ),
+        keywords=[],
+        remaining_limit=10,
+    )
+
+    assert received_existing_ids == {"already-listed"}
+    assert errors == ["test_pending_detail_ids"]
 
 
 def test_shared_flow_accepts_details_from_list_without_missing_query() -> None:

@@ -31,6 +31,10 @@ class IngestNamespace:
         with self._adapter._cursor() as cur:
             return get_existing_raw_article_ids(cur)
 
+    def get_recent_raw_ids_pending_detail(self, within_hours: float) -> Set[str]:
+        with self._adapter._cursor() as cur:
+            return get_recent_raw_ids_pending_detail(cur, within_hours)
+
     def get_seen_raw_tokens(self) -> Set[str]:
         with self._adapter._cursor() as cur:
             return get_seen_raw_tokens(cur)
@@ -515,6 +519,30 @@ def get_existing_raw_article_ids(cur: psycopg.Cursor) -> Set[str]:
     return ids
 
 
+def get_recent_raw_ids_pending_detail(cur: psycopg.Cursor, within_hours: float) -> Set[str]:
+    """最近入库、详情还没抓成功的 article_id（判据同 ``get_raw_articles_missing_content``）。
+
+    头条、腾讯等来源在列表阶段按 ``existing_ids`` 跳过已入库的稿，详情失败的稿
+    下一轮进不了详情补抓，会永久停在空正文。crawl 把这里返回的 id 从
+    ``existing_ids`` 里减掉，让它们下一轮重新进列表、走补抓路径重试。
+
+    只看 ``created_at`` 在窗口内的行：窗口即重试上限，过了窗口仍失败的稿不再
+    重试；也避免把存量空正文老稿放回列表，打断「连续命中即停」、悄悄做补录。
+    用 ``created_at`` 而不是 ``fetched_at``：后者每次列表 upsert 都会刷新。
+    """
+
+    if within_hours <= 0:
+        return set()
+    cur.execute(
+        "SELECT article_id FROM raw_articles"
+        " WHERE created_at >= now() - make_interval(secs => %s)"
+        "   AND (content_markdown IS NULL OR LENGTH(TRIM(content_markdown)) = 0)"
+        "   AND detail_fetched_at IS NULL",
+        (float(within_hours) * 3600.0,),
+    )
+    return {str(row["article_id"]) for row in cur.fetchall() if row.get("article_id")}
+
+
 def get_seen_raw_tokens(cur: psycopg.Cursor) -> Set[str]:
     tokens: Set[str] = set()
     cur.execute(
@@ -534,6 +562,7 @@ __all__ = [
     "fetch_filtered_articles_by_hashes",
     "fetch_filtered_articles_for_hashing",
     "get_existing_raw_article_ids",
+    "get_recent_raw_ids_pending_detail",
     "get_seen_raw_tokens",
     "get_raw_articles_missing_content",
     "update_filtered_article_features",

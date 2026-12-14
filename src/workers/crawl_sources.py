@@ -208,6 +208,12 @@ PrepareFeed = Callable[[Any, datetime], Tuple[str, Dict[str, Any]]]
 FetchDetail = Callable[[Any, str, datetime], Dict[str, Any]]
 
 
+# 详情抓取失败的稿在入库后多少小时内仍会被下一轮重新列出、重试补抓。
+# 头条刚发布几分钟的稿会短暂返回 success=false，历史上 15 分钟内都恢复了；
+# 6 小时按约 20 分钟一轮算能重试十几次，过窗口仍失败的稿不再重试。
+DETAIL_RETRY_WINDOW_HOURS = 6.0
+
+
 @dataclass(frozen=True)
 class SourceFlow:
     """Source-specific callbacks and the small policy differences around them."""
@@ -435,6 +441,17 @@ def _run_source_flow(
             existing_ids = set(adapter.ingest.get_existing_raw_ids() or [])
         except Exception as exc:
             log_error(WORKER, f"{flow.source}_existing_ids", exc)
+        if existing_ids:
+            # 近期详情没抓成功的稿不算「已存在」，下一轮重新进列表补抓（见
+            # get_recent_raw_ids_pending_detail）。查询失败时退回原行为。
+            try:
+                pending = adapter.ingest.get_recent_raw_ids_pending_detail(
+                    DETAIL_RETRY_WINDOW_HOURS
+                )
+            except Exception as exc:
+                log_error(WORKER, f"{flow.source}_pending_detail_ids", exc)
+            else:
+                existing_ids -= set(pending or [])
 
     try:
         items = flow.list_items(remaining_limit, existing_ids)

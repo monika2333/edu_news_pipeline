@@ -229,8 +229,6 @@ external-filter）同时启动，各自按小批取待处理、处理完立刻�
 （hash-primary 200 条）的单轮上限。crawl 与 submission-dedup 仍在前后串行。
 
 ```env
-# 默认开启；设为 0/false 退回逐步串行（每步单轮默认上限照旧）
-PIPELINE_STREAMING=1
 # 每步每批取多少条；默认跟随 CONCURRENCY（hash-primary 至少 200）。越小交接越快
 PIPELINE_STREAM_BATCH_SIZE=
 # 上游未结束、本步暂时无事可做时，隔多少秒再取（上游一结束会立即再取）
@@ -242,7 +240,7 @@ PIPELINE_STREAM_PROGRESS_SECONDS=30
 并行期间日志是「安静模式」：各步逐条 OK、每批 start/result/finished、空批次提示都不打，
 只留出错行与 WARNING/GATE EXHAUSTED/GATE FALLBACK；每隔上面的秒数打一行
 `[进度 HH:MM:SS] 去重 N | 打分 N | … | 出错 N`（✓ 已收工、✗ 异常中止），结束时打每步处理条数、
-出错条数和用时。串行模式输出不变。
+出错条数和用时。单独跑一个步骤（如 `src.cli.main score`）时仍是原来的逐条输出。
 
 注意：并行时各步各自使用 `CONCURRENCY`（摘要、补全摘要用 `SUMMARY_CONCURRENCY`），
 所有步骤都满载时打到模型的并发约为单步的 5 倍；想维持原来的总并发，按步数折算调小。

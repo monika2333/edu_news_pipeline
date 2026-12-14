@@ -412,12 +412,10 @@ def run_pipeline_once(
     had_failure = False
     error_summary: Optional[str] = None
 
-    streaming = get_settings().pipeline_streaming
-
     with business_config_context(business_config):
         position = 0
         while position < len(plan):
-            group_length = _streaming_group_length(plan, position) if streaming else 0
+            group_length = _streaming_group_length(plan, position)
             if group_length:
                 step_results = _run_streaming_group(plan[position : position + group_length])
                 step_artifacts: Dict[str, Any] = {}

@@ -162,16 +162,15 @@ def _adapter() -> Any:
     return SimpleNamespace(app_config=app_config, process=_Process())
 
 
-def _settings(streaming: bool) -> SimpleNamespace:
+def _settings() -> SimpleNamespace:
     return SimpleNamespace(
-        pipeline_streaming=streaming,
         pipeline_stream_batch_size=3,
         pipeline_stream_poll_seconds=0.01,
         pipeline_stream_progress_seconds=30.0,
     )
 
 
-def _patch_runner(monkeypatch, streaming: bool, events: list[str]) -> None:
+def _patch_runner(monkeypatch, events: list[str]) -> None:
     scoring = _Queue(list(range(7)))
     summaries = _Queue()
 
@@ -188,7 +187,7 @@ def _patch_runner(monkeypatch, streaming: bool, events: list[str]) -> None:
 
     monkeypatch.setattr(runner, "warn_legacy_config", lambda: [])
     monkeypatch.setattr(runner, "load_business_config", lambda _adapter: _FakeConfig())
-    monkeypatch.setattr(runner, "get_settings", lambda: _settings(streaming))
+    monkeypatch.setattr(runner, "get_settings", lambda: _settings())
     monkeypatch.setattr(runner, "run_score", fake_score)
     monkeypatch.setattr(runner, "run_summarize", fake_summarize)
     monkeypatch.setattr(runner, "run_crawl", lambda *, sources: events.append("crawl") or [])
@@ -208,7 +207,7 @@ class _FakeConfig:
 
 def test_runner_streams_consecutive_processing_steps(monkeypatch) -> None:
     events: list[str] = []
-    _patch_runner(monkeypatch, True, events)
+    _patch_runner(monkeypatch, events)
     adapter = _adapter()
 
     result = runner.run_pipeline_once(
@@ -234,22 +233,9 @@ def test_runner_streams_consecutive_processing_steps(monkeypatch) -> None:
     assert [e for e in events if e.startswith("score:")][:3] == ["score:3", "score:3", "score:1"]
 
 
-def test_runner_can_switch_back_to_serial(monkeypatch) -> None:
-    events: list[str] = []
-    _patch_runner(monkeypatch, False, events)
-
-    result = runner.run_pipeline_once(
-        ["crawl", "score", "summarize", "submission-dedup"],
-        adapter=_adapter(),
-    )
-
-    assert result.status == "success"
-    assert events == ["crawl", "score:7", "summarize:7", "dedup"]
-
-
 def test_single_streamable_step_runs_serially(monkeypatch) -> None:
     events: list[str] = []
-    _patch_runner(monkeypatch, True, events)
+    _patch_runner(monkeypatch, events)
 
     runner.run_pipeline_once(["score"], adapter=_adapter())
 

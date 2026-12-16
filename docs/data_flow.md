@@ -490,7 +490,7 @@ ns.created_at >= s.starts_at AND ns.created_at < s.ends_at
 | `console_users` / `console_user_sessions` | 账号与登录会话 |
 | `review_events` | 审计日志，记录谁在什么时候改了什么 |
 | `pipeline_runs` / `pipeline_run_steps` | 流水线执行记录；`config_snapshot` 保存本轮各步骤解析后的模型、reasoning 与实际使用的接入点、接入点表（key/base_url/api_style，不含任何 Key）、实际来源、启用账号、各词表配置的完整内容（加分词表、排除名单、教育关键词、京内关键词、来源归一化规则、自动排序关键词）和各分区配置版本 |
-| `score_feedbacks` | 编辑对 AI 打分的反馈（偏高/偏低），按文章当前评分上下文（prompt_key + prompt_version）关联；人工筛选/值班工作区与全库检索卡片（经 `/api/articles/score-feedback`）都写这张表 |
+| `score_feedbacks` | 编辑对 AI 打分的反馈（偏高/偏低），按文章当前评分上下文（prompt_key + prompt_version）关联；人工筛选/值班工作区、全库检索卡片与原文抽屉分数旁的 ⓘ（后两者经 `/api/articles/score-feedback`）都写这张表 |
 | `prompt_revisions` | 五类提示词的追加式版本历史：`prompt_key + revision` 唯一，当前版本 = 该 key 的最大 revision；正文只保存 `<prompt>` 标签内的有效模板，`created_by_user_id` 记录保存人（自动优化写 `NULL`）。控制台保存或自动优化时同一事务内必要时先补一条「初始文件版本」，再追加新 revision；历史不修改、不删除，恢复 = 以旧内容新增版本。文件只在表内没有该 key 的记录时作为回退 |
 | `prompt_optimization_runs` | 夜间自动优化的运行记录（sidecar，只增）：每提示词每晚最多一行，保存结果、窗口、基准/新版本关联、模型、案例明细、尝试与检查结论、错误。它是控制台展示“为什么改 / 为什么没改”和日后校准阈值的权威来源；**不参与业务判定**，也绝不改写 `prompt_revisions` |
 | `news_title_embeddings` | 仅编码新闻标题的向量，用于人工筛选聚类；不参与报送查重 |

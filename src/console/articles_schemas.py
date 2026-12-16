@@ -98,6 +98,8 @@ class NewsArticleContentResponse(BaseModel):
     is_beijing_related: Optional[bool] = None
     sentiment_label: Optional[str] = None
     external_importance_score: Optional[float] = None
+    # 当前评分上下文下的评分反馈（抽屉分数旁 ⓘ 回显 ▲/▼）；无反馈为 None。
+    score_feedback: Optional[NewsArticleScoreFeedback] = None
 
 
 class NewsArticleIngestStatusResponse(BaseModel):

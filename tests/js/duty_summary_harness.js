@@ -149,6 +149,7 @@ class FakeSummaryServer {
                 is_beijing_related: null,
                 sentiment_label: null,
                 external_importance_score: null,
+                score_feedback: null,
             }];
         }
         if (pathname === '/api/admin/duty-summary') {

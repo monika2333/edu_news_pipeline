@@ -96,6 +96,12 @@ def test_fetch_news_summary_content_selects_drawer_metadata() -> None:
     assert "FROM raw_articles" in query
     assert "LEFT JOIN news_summaries" in query
     assert "ra.fetched_at" in query
+    # 评分反馈与人工筛选/全库检索同一口径：绑定当前评分上下文
+    assert "LEFT JOIN score_feedbacks sf" in query
+    assert "sf.prompt_key = ns.external_importance_raw ->> 'prompt_key'" in query
+    assert "sf.prompt_version = ns.external_importance_raw ->> 'prompt_version'" in query
+    assert "score_feedback_type" in query
+    assert "score_feedback_notes" in query
     assert params == ("article-1",)
 
 

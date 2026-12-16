@@ -16,6 +16,9 @@
 // 6. 地域或情感任一未就绪（null/undefined/空）：徽章与分数都不渲染，
 //    分数不脱离分类单独出现；
 // 7. 已归类但分数缺失：只渲染徽章，不渲染分数。
+// 8. 有分数时分数旁带 ⓘ 评分反馈入口（复用 score_feedback.js 控件），走通用
+//    /api/articles/score-feedback 接口；已有反馈回显 ▲/▼ 与备注；在抽屉里改了反馈，
+//    列表里同一篇的卡片控件同步回显，抽屉缓存也同步（重开不回显旧状态）。
 'use strict';
 
 const test = require('node:test');
@@ -70,7 +73,9 @@ test('F1 京内正面 + 重要性分：徽章在元信息行最前、分数紧�
 
         const divider = drawerMeta(page).querySelector('.content-drawer-meta-divider');
         assert.ok(divider, '有分类时应渲染分隔竖线');
-        assert.equal(score.nextElementSibling, divider, '竖线应紧跟分数');
+        const feedback = score.closest('.score-feedback-control');
+        assert.ok(feedback, '分数应包在评分反馈控件里');
+        assert.equal(feedback.nextElementSibling, divider, '竖线应紧跟分数（及其反馈入口）');
         assert.ok(divider.nextElementSibling.textContent.startsWith('来源:'), '竖线后是来源等事实信息');
         assert.deepEqual(unhandledRejections, []);
     });
@@ -160,6 +165,118 @@ test('D1 汇总/存档版抽屉同样渲染分类徽章与分数', async () => {
         assert.equal(score.textContent, '61 分');
         assert.equal(score.getAttribute('title'), null);
         assert.ok(drawerMeta(page).querySelector('.content-drawer-meta-divider'), '汇总页同样渲染分隔竖线');
+        assert.deepEqual(summaryRejections, []);
+    } finally {
+        page.close();
+    }
+});
+
+function drawerFeedback(page) {
+    return drawerMeta(page).querySelector('.score-feedback-control');
+}
+
+test('F7 分数旁 ⓘ 反馈入口：标偏低、写理由走通用文章接口，卡片与缓存同步', async () => {
+    await openFilterDrawer({
+        a00: { ...CONTENT_BASE, is_beijing_related: true, sentiment_label: 'positive', external_importance_score: 63 },
+    }, async (page) => {
+        const control = drawerFeedback(page);
+        assert.ok(control, '有分数时应渲染评分反馈控件');
+        assert.equal(control.dataset.scoreFeedbackScope, 'article', '抽屉反馈走通用文章接口');
+        assert.equal(control.dataset.articleId, 'a00');
+        assert.equal(control.querySelector('.content-drawer-score').textContent, '63 分');
+        const trigger = control.querySelector('.score-feedback-trigger');
+        assert.equal(trigger.textContent, 'ⓘ');
+        assert.equal(trigger.getAttribute('aria-label'), '评分反馈');
+
+        trigger.click();
+        await waitFor(() => !control.querySelector('.score-feedback-popover').hidden);
+        control.querySelector('.score-feedback-direction.is-low').click();
+        await waitFor(() => control.dataset.feedbackType === 'too_low');
+        const puts = page.server.requests('article-score-feedback');
+        assert.equal(puts.length, 1);
+        assert.deepEqual(puts[0].body, { article_id: 'a00', feedback_type: 'too_low', notes: '' });
+        assert.equal(trigger.textContent, '▼');
+        assert.ok(control.classList.contains('is-too-low'));
+
+        // 列表卡片上的同一篇同步回显 ▼
+        const cardControl = page.card('a00').querySelector('.score-feedback-control');
+        assert.equal(cardControl.dataset.feedbackType, 'too_low');
+        assert.equal(cardControl.querySelector('.score-feedback-trigger').textContent, '▼');
+
+        const notes = control.querySelector('.score-feedback-notes');
+        assert.equal(notes.disabled, false);
+        notes.value = '报送稿里有这条，分数打低了';
+        page.fireChange(notes);
+        await waitFor(() => page.server.requests('article-score-feedback').length === 2
+            && page.server.requests('article-score-feedback')[1].done);
+        assert.deepEqual(page.server.requests('article-score-feedback')[1].body, {
+            article_id: 'a00', feedback_type: 'too_low', notes: '报送稿里有这条，分数打低了',
+        });
+        await waitFor(() => cardControl.querySelector('.score-feedback-notes').value === '报送稿里有这条，分数打低了');
+
+        // 关掉再从卡片重开：走缓存，仍回显 ▼ 与备注
+        page.window.closeContentDrawer();
+        page.card('a00').querySelector('.content-drawer-trigger').click();
+        await waitFor(() => drawerFeedback(page) && drawerFeedback(page).dataset.feedbackType === 'too_low');
+        assert.equal(drawerFeedback(page).querySelector('.score-feedback-notes').value, '报送稿里有这条，分数打低了');
+        assert.deepEqual(unhandledRejections, []);
+    });
+});
+
+test('F8 已有反馈：抽屉打开即回显 ▲ 与备注；再点同方向清除', async () => {
+    await openFilterDrawer({
+        a00: {
+            ...CONTENT_BASE,
+            is_beijing_related: false,
+            sentiment_label: 'negative',
+            external_importance_score: 80,
+            score_feedback: { feedback_type: 'too_high', notes: '常规稿' },
+        },
+    }, async (page) => {
+        const control = drawerFeedback(page);
+        assert.equal(control.dataset.feedbackType, 'too_high');
+        assert.equal(control.querySelector('.score-feedback-trigger').textContent, '▲');
+        assert.equal(control.querySelector('.score-feedback-notes').value, '常规稿');
+
+        control.querySelector('.score-feedback-trigger').click();
+        await waitFor(() => !control.querySelector('.score-feedback-popover').hidden);
+        control.querySelector('.score-feedback-direction.is-high').click();
+        await waitFor(() => control.dataset.feedbackType === '');
+        assert.equal(page.server.requests('article-score-feedback-clear').length, 1);
+        assert.equal(control.querySelector('.score-feedback-trigger').textContent, 'ⓘ');
+    });
+});
+
+test('F9 已归类但无分数：不渲染反馈入口', async () => {
+    await openFilterDrawer({
+        a00: { ...CONTENT_BASE, is_beijing_related: true, sentiment_label: 'negative' },
+    }, async (page) => {
+        assert.equal(drawerFeedback(page), null);
+    });
+});
+
+test('D2 汇总/存档版抽屉同样带评分反馈入口并回显已有反馈', async () => {
+    const page = await bootSummaryPage({
+        shifts: [shiftRow({ id: 's-today', displayName: '测试值班', endDayOffset: 0 })],
+        articleContents: {
+            x1: {
+                ...CONTENT_BASE,
+                is_beijing_related: true,
+                sentiment_label: 'positive',
+                external_importance_score: 63,
+                score_feedback: { feedback_type: 'too_low', notes: null },
+            },
+        },
+    });
+    try {
+        page.window.loadArchiveDrawerArticle('x1');
+        await waitForSummary(() => drawerFeedback(page));
+        const control = drawerFeedback(page);
+        assert.equal(control.dataset.scoreFeedbackScope, 'article');
+        assert.equal(control.dataset.articleId, 'x1');
+        assert.equal(control.dataset.feedbackType, 'too_low');
+        assert.equal(control.querySelector('.content-drawer-score').textContent, '63 分');
+        assert.equal(control.querySelector('.score-feedback-trigger').textContent, '▼');
         assert.deepEqual(summaryRejections, []);
     } finally {
         page.close();

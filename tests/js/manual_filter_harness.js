@@ -212,6 +212,8 @@ class FakeWorkspaceServer {
     classify(url) {
         const pathname = url.pathname;
         if (pathname === '/api/articles/content') return 'article-content';
+        if (pathname === '/api/articles/score-feedback') return 'article-score-feedback';
+        if (pathname === '/api/articles/score-feedback/clear') return 'article-score-feedback-clear';
         if (pathname.endsWith('/preview-header')) return 'preview-header';
         if (pathname.endsWith('/clusters')) return 'list';
         // cleanup-candidates 必须在 candidates 之前判断（endsWith 会误匹配）
@@ -294,7 +296,21 @@ class FakeWorkspaceServer {
                 is_beijing_related: null,
                 sentiment_label: null,
                 external_importance_score: null,
+                score_feedback: null,
             }];
+        }
+        // 原文抽屉/全库检索的评分反馈走通用文章接口：原样回显请求里的方向与备注
+        if (pathname === '/api/articles/score-feedback') {
+            return [200, {
+                score_feedback: {
+                    article_id: body.article_id,
+                    feedback_type: body.feedback_type,
+                    notes: body.notes || null,
+                },
+            }];
+        }
+        if (pathname === '/api/articles/score-feedback/clear') {
+            return [200, { score_feedback: null }];
         }
         if (pathname.endsWith('/preview-header')) {
             const reportType = url.searchParams.get('report_type') || 'zongbao';

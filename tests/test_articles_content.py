@@ -106,8 +106,37 @@ def test_article_content_endpoints_return_identical_complete_contract(monkeypatc
         "is_beijing_related": True,
         "sentiment_label": "positive",
         "external_importance_score": 58.0,
+        "score_feedback": None,
     }
     assert query_response.json()["content_markdown"] == long_content
+
+
+def test_article_content_includes_current_score_feedback(monkeypatch) -> None:
+    # 抽屉分数旁的 ⓘ 回显当前评分上下文下的反馈；非法方向按无反馈处理
+    row = {
+        "article_id": "article-3",
+        "title": "有反馈的文章",
+        "source": "测试来源",
+        "url": None,
+        "created_at": None,
+        "content_markdown": "正文",
+        "is_beijing_related": True,
+        "sentiment_label": "positive",
+        "external_importance_score": 63,
+        "score_feedback_type": "too_low",
+        "score_feedback_notes": "报送稿里有这条",
+    }
+    client = _client(monkeypatch, FakeAdapter(row))
+    response = client.get("/api/articles/content", params={"article_id": "article-3"})
+    assert response.status_code == 200
+    assert response.json()["score_feedback"] == {
+        "feedback_type": "too_low",
+        "notes": "报送稿里有这条",
+    }
+
+    client = _client(monkeypatch, FakeAdapter(dict(row, score_feedback_type="bogus")))
+    response = client.get("/api/articles/content", params={"article_id": "article-3"})
+    assert response.json()["score_feedback"] is None
 
 
 def test_article_content_category_fields_coerced_and_null_safe(monkeypatch) -> None:
@@ -168,6 +197,7 @@ def test_article_content_missing_record_returns_null_fields(monkeypatch) -> None
         "is_beijing_related": None,
         "sentiment_label": None,
         "external_importance_score": None,
+        "score_feedback": None,
     }
 
 
@@ -190,6 +220,7 @@ def test_article_content_database_error_uses_null_fallback(monkeypatch) -> None:
         "is_beijing_related": None,
         "sentiment_label": None,
         "external_importance_score": None,
+        "score_feedback": None,
     }
 
 

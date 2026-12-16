@@ -491,7 +491,7 @@ def fetch_news_summary_content(cur: psycopg.Cursor, article_id: str) -> Optional
         return None
     # 以 raw_articles 为基表：全库检索会命中只抓了原文、未进摘要环节的文章，
     # 内容接口必须也能给出它们的正文；news_summaries 的字段优先（收录时间口径与归因一致）。
-    # 末尾三个分类/评分字段只存在于 news_summaries：未入库的文章为 NULL，
+    # 分类/评分字段只存在于 news_summaries：未入库的文章为 NULL，
     # 抽屉头部据此不渲染分类徽章（与检索卡片「判定未就绪不归类」口径一致）。
     query = """
         SELECT
@@ -503,9 +503,17 @@ def fetch_news_summary_content(cur: psycopg.Cursor, article_id: str) -> Optional
             COALESCE(NULLIF(ns.content_markdown, ''), ra.content_markdown) AS content_markdown,
             ns.is_beijing_related,
             ns.sentiment_label,
-            ns.external_importance_score
+            ns.external_importance_score,
+            sf.feedback_type AS score_feedback_type,
+            sf.notes AS score_feedback_notes
         FROM raw_articles ra
         LEFT JOIN news_summaries ns ON ns.article_id = ra.article_id
+        -- 抽屉头部的评分反馈入口：与人工筛选列表/全库检索同一口径，
+        -- 反馈绑定当前评分上下文（prompt_key + prompt_version），评分换版后旧反馈不回显
+        LEFT JOIN score_feedbacks sf
+          ON sf.article_id = ns.article_id
+         AND sf.prompt_key = ns.external_importance_raw ->> 'prompt_key'
+         AND sf.prompt_version = ns.external_importance_raw ->> 'prompt_version'
         WHERE ra.article_id = %s
     """
     cur.execute(query, (article_id,))

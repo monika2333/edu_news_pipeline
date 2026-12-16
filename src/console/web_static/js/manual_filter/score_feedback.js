@@ -22,7 +22,9 @@ function getScoreFeedbackPresentation(feedbackType) {
     return { symbol: 'ⓘ', label: '评分反馈', className: 'is-empty' };
 }
 
-function renderScoreFeedbackControl(item) {
+// options.valueText / options.valueClass：覆盖分数前缀文案与样式类
+// （原文抽屉头部写成「63 分」并沿用 content-drawer-score 样式），默认「分数: 63」。
+function renderScoreFeedbackControl(item, options = {}) {
     const safe = item || {};
     const feedback = safe.score_feedback || null;
     const feedbackType = feedback && ['too_high', 'too_low'].includes(feedback.feedback_type)
@@ -32,11 +34,14 @@ function renderScoreFeedbackControl(item) {
     const presentation = getScoreFeedbackPresentation(feedbackType);
     const escapedArticleId = escapeScoreFeedbackHtml(safe.article_id || '');
     const escapedNotes = escapeScoreFeedbackHtml(notes);
-    const score = escapeScoreFeedbackHtml(formatScore(safe.external_importance_score));
+    const valueText = options.valueText !== undefined
+        ? options.valueText
+        : `分数: ${formatScore(safe.external_importance_score)}`;
+    const valueClass = options.valueClass ? ` ${options.valueClass}` : '';
     return `
         <div class="meta-item score-feedback-control ${presentation.className}"
             data-article-id="${escapedArticleId}" data-feedback-type="${feedbackType}">
-            <span class="score-feedback-value">分数: ${score}</span>
+            <span class="score-feedback-value${valueClass}">${escapeScoreFeedbackHtml(valueText)}</span>
             <button type="button" class="score-feedback-trigger" aria-label="${presentation.label}"
                 aria-haspopup="dialog" aria-expanded="false">${presentation.symbol}</button>
             <div class="score-feedback-popover" role="dialog" aria-label="评分反馈" hidden>
@@ -57,6 +62,44 @@ function renderScoreFeedbackControl(item) {
             </div>
         </div>
     `;
+}
+
+// 原文抽屉头部「N 分 ⓘ」：复用同一控件与委托交互，走通用 /api/articles 接口
+// （抽屉可从检索、存档、值班汇总等任意页面打开，文章不一定在当前工作区范围内）。
+// data 为 /api/articles/content 的响应；scoreText 为已取整的分数文本。
+function createArticleScoreFeedbackControl(data, scoreText) {
+    const wrap = document.createElement('div');
+    wrap.innerHTML = renderScoreFeedbackControl(
+        {
+            article_id: data.article_id,
+            score_feedback: data.score_feedback,
+            external_importance_score: data.external_importance_score
+        },
+        { valueText: `${scoreText} 分`, valueClass: 'content-drawer-score' }
+    );
+    const control = wrap.firstElementChild;
+    control.dataset.scoreFeedbackScope = 'article';
+    return control;
+}
+
+// 同一篇文章可能同时出现在列表卡片和原文抽屉里：一处改了反馈，
+// 其余同 article_id 的控件同步回显，并广播事件让抽屉更新正文缓存。
+function syncScoreFeedbackControls(sourceControl, feedbackType, notes) {
+    const articleId = sourceControl.dataset.articleId || '';
+    if (!articleId) return;
+    document.querySelectorAll('.score-feedback-control').forEach(control => {
+        if (control === sourceControl || control.dataset.articleId !== articleId) return;
+        setScoreFeedbackState(control, feedbackType, notes);
+    });
+    const normalizedType = ['too_high', 'too_low'].includes(feedbackType) ? feedbackType : '';
+    document.dispatchEvent(new CustomEvent('score-feedback-changed', {
+        detail: {
+            articleId,
+            scoreFeedback: normalizedType
+                ? { feedback_type: normalizedType, notes: notes || null }
+                : null
+        }
+    }));
 }
 
 function updateScoreFeedbackCount(control) {
@@ -166,6 +209,7 @@ async function saveScoreFeedbackNotes(control, { showSuccess = true } = {}) {
         notesBox.value = saved.notes || '';
         notesBox.dataset.savedNotes = notesBox.value;
         updateScoreFeedbackCount(control);
+        syncScoreFeedbackControls(control, feedbackType, notesBox.value);
         if (showSuccess) notifyScoreFeedback('备注已保存', 'success');
         return true;
     } catch (error) {
@@ -195,6 +239,7 @@ async function handleScoreFeedbackDirection(control, targetType) {
                 article_id: control.dataset.articleId
             }, control);
             setScoreFeedbackState(control, '', '');
+            syncScoreFeedbackControls(control, '', '');
         } else {
             const requestedNotes = previousType ? '' : previousNotes;
             const data = await requestScoreFeedback('/score-feedback', 'PUT', {
@@ -204,6 +249,7 @@ async function handleScoreFeedbackDirection(control, targetType) {
             }, control);
             const saved = data.score_feedback || {};
             setScoreFeedbackState(control, targetType, saved.notes || requestedNotes);
+            syncScoreFeedbackControls(control, targetType, saved.notes || requestedNotes);
             if (notesBox) notesBox.focus();
         }
     } catch (error) {

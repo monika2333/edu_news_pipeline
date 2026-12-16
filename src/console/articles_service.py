@@ -104,6 +104,16 @@ def _to_int(value: Any) -> Optional[int]:
         return None
 
 
+def _serialize_score_feedback(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    # 仅在有反馈记录时给出 dict，前端据此渲染 ▲/▼；无记录为 None。
+    if row.get("score_feedback_type") not in ("too_high", "too_low"):
+        return None
+    return {
+        "feedback_type": row["score_feedback_type"],
+        "notes": row.get("score_feedback_notes"),
+    }
+
+
 def _serialize_article(row: Dict[str, Any]) -> Dict[str, Any]:
     llm_keywords = _to_list(row.get("llm_keywords"))
     keywords = _to_list(row.get("keywords")) or llm_keywords
@@ -142,15 +152,7 @@ def _serialize_article(row: Dict[str, Any]) -> Dict[str, Any]:
             "matched_article_title": row.get("attribution_matched_article_title"),
         },
         "archive_links": list(row.get("archive_links") or []),
-        # 仅在有反馈记录时给出 dict，前端据此渲染 ▲/▼；无记录为 None。
-        "score_feedback": (
-            {
-                "feedback_type": row["score_feedback_type"],
-                "notes": row.get("score_feedback_notes"),
-            }
-            if row.get("score_feedback_type") in ("too_high", "too_low")
-            else None
-        ),
+        "score_feedback": _serialize_score_feedback(row),
     }
 
 
@@ -235,6 +237,7 @@ def get_article_content(*, article_id: str) -> Dict[str, Any]:
         "is_beijing_related": None,
         "sentiment_label": None,
         "external_importance_score": None,
+        "score_feedback": None,
     }
     if adapter is None:
         return unavailable
@@ -254,6 +257,7 @@ def get_article_content(*, article_id: str) -> Dict[str, Any]:
         "is_beijing_related": row.get("is_beijing_related"),
         "sentiment_label": row.get("sentiment_label"),
         "external_importance_score": _to_float(row.get("external_importance_score")),
+        "score_feedback": _serialize_score_feedback(row),
     }
 
 

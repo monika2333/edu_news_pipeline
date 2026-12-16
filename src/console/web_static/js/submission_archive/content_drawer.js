@@ -14,6 +14,12 @@ const archiveDrawerState = {
 
 // article_id -> 接口响应数据；仅内存缓存，不写 localStorage
 const archiveDrawerCache = new Map();
+// 抽屉或列表里改了评分反馈后同步缓存，重新打开同一篇不会回显旧的 ▲/▼
+document.addEventListener('score-feedback-changed', event => {
+    const { articleId, scoreFeedback } = event.detail || {};
+    const cached = archiveDrawerCache.get(articleId);
+    if (cached) cached.score_feedback = scoreFeedback;
+});
 let archiveDrawerRequestSeq = 0;
 
 function getArchiveDrawerEls() {
@@ -130,7 +136,13 @@ function renderArchiveDrawerHeader(data) {
             category.label
         ));
         if (category.score !== null) {
-            meta.appendChild(drawerCreateEl('span', 'content-drawer-score', `${category.score} 分`));
+            // 分数旁带 ⓘ 评分反馈入口（score_feedback.js 的委托处理交互）：
+            // 报送稿在但分数偏低时，可在这里标「偏低」并写理由。未加载该脚本时只显示分数。
+            meta.appendChild(
+                typeof createArticleScoreFeedbackControl === 'function' && data.article_id
+                    ? createArticleScoreFeedbackControl(data, category.score)
+                    : drawerCreateEl('span', 'content-drawer-score', `${category.score} 分`)
+            );
         }
         meta.appendChild(drawerCreateEl('span', 'content-drawer-meta-divider', '|'));
     }

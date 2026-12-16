@@ -255,7 +255,7 @@ async function submitBatchPriorDecision(button, decision) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ decision })
         });
-        applyPriorMatchDecisionResult(itemId, data.prior_match);
+        applyPriorMatchDecisionResult(itemId, data.prior_match, data.link);
         card.remove();
         batchPriorState.remaining = Math.max(batchPriorState.remaining - 1, 0);
         renderBatchPriorCount();

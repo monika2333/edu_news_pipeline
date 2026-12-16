@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -84,6 +84,9 @@ class PriorMatchDecisionResponse(BaseModel):
     item_id: str
     # 撤销无命中条目的确认后摘要消失，此时返回 null
     prior_match: Optional[PriorMatchSummary] = None
+    # 确认已报送时从命中的更早条目带回的原文回链（回链字段，同手动绑定接口）；
+    # 没有带回时为 null
+    link: Optional[dict[str, Any]] = None
 
 
 __all__ = [

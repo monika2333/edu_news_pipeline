@@ -659,6 +659,7 @@ def test_decide_prior_match_route_returns_refreshed_summary(
             "top_similarity": 0.87,
             "count": 2,
         },
+        "link": None,
     }
 
     def fake_decide_prior_match(**kwargs: object) -> dict[str, object]:

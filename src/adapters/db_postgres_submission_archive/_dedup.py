@@ -11,6 +11,19 @@ from src.adapters.db_postgres_submission_archive._base import (
 )
 from src.domain.report_type import NEWS_REPORT_TYPES
 
+_LINK_RETURNING_COLUMNS = """
+    i.id,
+    i.report_id,
+    i.article_id,
+    i.link_status,
+    i.link_title_score,
+    i.link_body_score,
+    i.link_combined_score,
+    i.best_candidate_article_id,
+    i.link_matched_at,
+    i.link_decided_by
+"""
+
 
 def fetch_item_match_inputs(
     cur: psycopg.Cursor,
@@ -176,7 +189,7 @@ def set_item_prior_match_decision(
         (item_id,),
     )
     if not cur.fetchone():
-        return {"state": "not_found", "prior_match": None}
+        return {"state": "not_found", "prior_match": None, "link": None}
 
     # 人工判定只对「已报送判定已结束」的反馈报告开放：综报/晚报条目本身就是
     # 报送物、没有已报送概念；判定进行中时命中结果尚未落库，此时放行的人工
@@ -192,19 +205,19 @@ def set_item_prior_match_decision(
     )
     report_row = cur.fetchone()
     if report_row is None:
-        return {"state": "not_found", "prior_match": None}
+        return {"state": "not_found", "prior_match": None, "link": None}
     if (
         report_row["report_type"] not in PRIOR_MATCH_REPORT_TYPES
         or report_row["prior_match_completed_at"] is None
     ):
-        return {"state": "not_decidable", "prior_match": None}
+        return {"state": "not_decidable", "prior_match": None, "link": None}
 
     current = fetch_item_duplicate_match_summaries(cur, [item_id]).get(item_id)
     if current is not None and not current["decidable"]:
-        return {"state": "not_decidable", "prior_match": current}
+        return {"state": "not_decidable", "prior_match": current, "link": None}
     if current is None and decision == "not_submitted":
         # 无命中条目没有可否定的对象：只允许人工确认已报送或撤销确认
-        return {"state": "not_decidable", "prior_match": None}
+        return {"state": "not_decidable", "prior_match": None, "link": None}
 
     cur.execute(
         """
@@ -226,8 +239,94 @@ def set_item_prior_match_decision(
     refreshed = fetch_item_duplicate_match_summaries(cur, [item_id]).get(item_id)
     if refreshed is None and decision is not None:
         raise RuntimeError("Prior-match summary disappeared during update")
+    # 确认已报送后，命中的更早条目若已有原文就一并带回；撤销或否定时不动回链
+    # （带回的回链与人工手动绑定无从区分，需要时由人工「解绑」）
+    link: Optional[dict[str, Any]] = None
+    if decision == "submitted":
+        inherited = inherit_prior_item_links(
+            cur,
+            item_ids=[item_id],
+            actor_user_id=actor_user_id,
+        )
+        link = inherited[0] if inherited else None
     # 撤销无命中条目的确认后摘要合法地消失（无命中且无判定 → 无 prior_match）
-    return {"state": "updated", "prior_match": refreshed}
+    return {"state": "updated", "prior_match": refreshed, "link": link}
+
+
+def inherit_prior_item_links(
+    cur: psycopg.Cursor,
+    *,
+    item_ids: Sequence[str],
+    actor_user_id: Optional[str] = None,
+) -> list[dict[str, Any]]:
+    """Copy the original article from matched prior items onto submitted items.
+
+    反馈条目一旦判定为已报送（标题/原文确定性命中，或人工确认已报送），而它命中的
+    更早综报/晚报条目已经回链到原文，就直接沿用那篇原文，不必再人工检索绑定。
+    只补没有原文的条目（pending / unmatched / rejected），不覆盖已有回链；人工解绑过的
+    条目、以及人工否决过同一篇候选的条目保持原样，避免把人工结论改回去。
+    多条命中时按 article > title_hash > vector、相似度从高到低取第一条有原文的。
+    """
+    normalized_ids = [str(item_id) for item_id in item_ids if item_id]
+    if not normalized_ids:
+        return []
+    cur.execute(
+        f"""
+        with submitted_items as (
+            select i.id
+            from submitted_report_items i
+            left join submission_item_duplicate_matches m on m.item_id = i.id
+            where i.id = any(%s::uuid[])
+            group by i.id, i.prior_match_decision
+            having coalesce(
+                    bool_or(m.match_method in ('article', 'title_hash')),
+                    false
+                )
+                or i.prior_match_decision = 'submitted'
+        ),
+        inherited as (
+            select distinct on (i.id)
+                i.id as item_id,
+                p.article_id
+            from submitted_items s
+            join submitted_report_items i on i.id = s.id
+            join submission_item_duplicate_matches m on m.item_id = i.id
+            join submitted_report_items p on p.id = m.prior_item_id
+            where i.link_status in ('pending', 'unmatched', 'rejected')
+              and not (
+                  i.link_status = 'unmatched'
+                  and i.link_decided_by is not null
+              )
+              and not (
+                  i.link_status = 'rejected'
+                  and i.best_candidate_article_id is not distinct from p.article_id
+              )
+              and p.link_status = 'matched'
+              and p.article_id is not null
+            order by
+                i.id,
+                case m.match_method
+                    when 'article' then 1
+                    when 'title_hash' then 2
+                    else 3
+                end,
+                m.similarity desc,
+                p.link_matched_at desc nulls last,
+                p.id
+        )
+        update submitted_report_items i
+        set article_id = inherited.article_id,
+            link_status = 'matched',
+            link_decided_by = %s::uuid,
+            link_matched_at = now(),
+            updated_at = now()
+        from inherited
+        where i.id = inherited.item_id
+        returning {_LINK_RETURNING_COLUMNS}
+        """,
+        (normalized_ids, actor_user_id),
+    )
+    return [dict(row) for row in cur.fetchall()]
 
 
 def fetch_item_duplicate_match_details(
@@ -532,6 +631,7 @@ __all__ = [
     "fetch_item_match_inputs",
     "fetch_news_for_submission_dedup",
     "fetch_prior_submission_candidates",
+    "inherit_prior_item_links",
     "replace_item_duplicate_matches",
     "set_item_prior_match_decision",
     "upsert_duplicate_matches",

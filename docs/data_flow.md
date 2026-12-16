@@ -359,6 +359,7 @@ ns.created_at >= s.starts_at AND ns.created_at < s.ends_at
 4. 编辑可以确认自动候选，也可以围绕报告 `compiled_date` 检索 `news_summaries.title` / `llm_summary`，人工绑定或解绑条目
 5. 自动与人工结果都写回 `submitted_report_items`；人工绑定只改 `article_id`、`link_status`、`link_decided_by`、`link_matched_at`，解绑将状态恢复为 `unmatched`
 6. 对反馈报告，在回链完成后把每条反馈与其 `compiled_date`（取材日）向前 7 天至取材日当天（闭区间）的综报/晚报条目逐级比对，结果写入 `submission_item_duplicate_matches`
+7. 判定为已报送的反馈条目若还没有原文（`pending` / `unmatched` / `rejected`），直接沿用它命中的更早综报/晚报条目的原文回链（见下文「反馈条目已报送判定」末段）
 
 飞书入口只接受首行匹配当前报送稿标题的私聊纯文本；普通聊天、群聊、非文本消息和非白名单用户消息不进入解析。识别成功后直接保存，解析警告随回复返回但不阻止入库；同报别同日期冲突绝不自动覆盖。`submitted_reports.ingest_source` 记录入口，`source_message_id` 以唯一索引提供跨进程重启的幂等保证，`source_sender_id` 保留提交人审计标识。控制台录入的 `ingest_source` 为 `console`，外部消息字段为空；飞书录入为 `feishu`。
 
@@ -420,6 +421,20 @@ ns.created_at >= s.starts_at AND ns.created_at < s.ends_at
 `prior_match` 回到空。`decidable` 明确表示当前命中是否可由人判定，纯向量命中与
 无命中条目均为 `true`；`decision` 只在 `decidable` 为真时返回已保存的人工结论。
 因此即使后续重算匹配明细，已保存的人工结论也不会丢失。
+
+**已报送条目带回原文**（2026-12-16）：反馈条目判定为已报送（确定性命中，或人工
+「确认已报送」）后，如果它命中的更早条目已经 `matched` 且有 `article_id`，就把那篇
+原文写回反馈条目自己的 `article_id` / `link_status = 'matched'` / `link_matched_at`，
+不必再人工检索绑定（起因：编辑改过标题、反馈又有改动时，自动回链匹配不到原文，
+但已报送判定已经找到了那条报送稿）。写入时机两处：判定 worker 写完匹配明细后对
+本期全部条目执行一次（`link_decided_by` 为空，`submission-feedback-dedup` 重算也会
+补历史条目）；人工确认已报送时在同一事务内执行（`link_decided_by` = 操作人），接口
+响应的 `link` 字段带回回链字段供前端局部刷新。只补没有原文的条目，已 `matched` 的不
+覆盖；人工解绑过（`unmatched` 且 `link_decided_by` 非空）或人工否决过同一篇候选
+（`rejected` 且 `best_candidate_article_id` 等于该原文）的保持原样。多条命中按
+`article` > `title_hash` > `vector`、相似度从高到低取第一条有原文的。判为未报送或
+撤销判定时**不回滚**已带回的回链——带回的回链与人工绑定在库里无从区分，需要时由
+人工「解绑」。
 
 `submitted_reports.prior_match_completed_at` 是报告级的判定终止信号。仅需执行上述判定
 的报别在判定流程终止时写入当前时间，正常完成、提前返回与异常退出都必须写入；历史

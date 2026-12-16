@@ -528,7 +528,8 @@ def _run_command(args: argparse.Namespace) -> int:
         )
         print(
             "Recomputed feedback prior matches: "
-            f"reports={result['reports']}, matches={result['matches']}"
+            f"reports={result['reports']}, matches={result['matches']}, "
+            f"inherited_links={result['inherited_links']}"
         )
     elif command == "geo-tag":
         geo_tag(limit=args.limit, batch_size=args.batch_size)

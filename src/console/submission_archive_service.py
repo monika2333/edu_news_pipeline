@@ -260,7 +260,14 @@ def decide_prior_match(
     # 撤销无命中条目的人工确认后摘要合法为空（无命中且无判定 → 无 prior_match）
     if prior_match is not None and not isinstance(prior_match, dict):
         raise RuntimeError("已报送人工判定未返回结果")
-    return {"item_id": normalized_item_id, "prior_match": prior_match}
+    link = result.get("link")
+    if link is not None and not isinstance(link, dict):
+        raise RuntimeError("已报送人工判定未返回结果")
+    return {
+        "item_id": normalized_item_id,
+        "prior_match": prior_match,
+        "link": link,
+    }
 
 
 def search_link_candidates(

@@ -456,7 +456,7 @@ def test_decide_prior_match_passes_business_user_and_returns_summary(
         user=_editor(),
     )
 
-    assert result == {"item_id": "item-1", "prior_match": prior_match}
+    assert result == {"item_id": "item-1", "prior_match": prior_match, "link": None}
     assert captured == {
         "item_id": "item-1",
         "decision": "not_submitted",
@@ -520,7 +520,7 @@ def test_decide_prior_match_passes_through_empty_summary_on_revocation(
         user=_editor(),
     )
 
-    assert result == {"item_id": "item-1", "prior_match": None}
+    assert result == {"item_id": "item-1", "prior_match": None, "link": None}
 
 
 def test_decide_prior_match_rejects_unknown_decision() -> None:

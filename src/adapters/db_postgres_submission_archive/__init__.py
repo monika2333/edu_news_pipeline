@@ -42,6 +42,7 @@ from src.adapters.db_postgres_submission_archive._dedup import (
     fetch_item_match_inputs,
     fetch_news_for_submission_dedup,
     fetch_prior_submission_candidates,
+    inherit_prior_item_links,
     replace_item_duplicate_matches,
     set_item_prior_match_decision,
     upsert_duplicate_matches,
@@ -430,6 +431,19 @@ class SubmissionArchiveNamespace:
                 matches=matches,
             )
 
+    def inherit_prior_item_links(
+        self,
+        *,
+        item_ids: Sequence[str],
+        actor_user_id: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        with self._adapter.transaction() as cur:
+            return inherit_prior_item_links(
+                cur,
+                item_ids=item_ids,
+                actor_user_id=actor_user_id,
+            )
+
     def fetch_item_duplicate_match_summaries(
         self,
         item_ids: Sequence[str],
@@ -529,6 +543,7 @@ __all__ = [
     "fetch_news_for_submission_dedup",
     "fetch_pending_links",
     "fetch_prior_submission_candidates",
+    "inherit_prior_item_links",
     "fetch_report",
     "fetch_report_by_source_message",
     "fetch_report_ids_by_type",

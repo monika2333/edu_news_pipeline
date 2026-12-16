@@ -455,19 +455,21 @@ def test_prior_match_decision_updates_card_locally_without_report_reload() -> No
 
     # 判定走专用 POST；成功后不关闭弹窗、就地重渲染底部，并局部更新卡片，不重拉报告
     assert "/prior-match-decision`" in modal
-    assert "applyPriorMatchDecisionResult(itemId, data.prior_match)" in modal
+    assert "applyPriorMatchDecisionResult(itemId, data.prior_match, data.link)" in modal
     assert "renderPriorMatchesFooter(updated)" in modal
     assert "selectReport(" not in modal
     assert "loadReportList(" not in modal
     # 局部更新复用轮询的组件更新，并同步状态指纹避免轮询误判触发整体重绘
-    assert "function applyPriorMatchDecisionResult(itemId, priorMatch)" in browser
+    assert "function applyPriorMatchDecisionResult(itemId, priorMatch, link)" in browser
     decision_body = _strip_js_comments(
         browser.split(
-            "function applyPriorMatchDecisionResult(itemId, priorMatch)", maxsplit=1
+            "function applyPriorMatchDecisionResult(itemId, priorMatch, link)", maxsplit=1
         )[1].split("function rerenderDetailItemCard", maxsplit=1)[0]
     )
     assert "updateReportStatusComponents(activeReportId, activeReportItems)" in decision_body
     assert "activeReportStatusSignature = reportStatusSignature(" in decision_body
+    # 确认已报送时带回的原文回链字段一并合并进缓存条目，卡片随即显示「原文」
+    assert "...(link || {})" in decision_body
 
 
 def test_prior_match_footer_offers_marking_for_unmatched_items() -> None:
@@ -655,7 +657,7 @@ def test_batch_decisions_update_cards_locally_without_report_reload() -> None:
 
     # 两个弹窗的成功回调分别走局部更新，不允许重拉整份报告或报告列表
     assert "applyManualLinkResult(updated)" in batch
-    assert "applyPriorMatchDecisionResult(itemId, data.prior_match)" in batch
+    assert "applyPriorMatchDecisionResult(itemId, data.prior_match, data.link)" in batch
     assert "selectReport(" not in batch
     assert "loadReportList(" not in batch
     # 提交走既有接口

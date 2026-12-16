@@ -477,13 +477,18 @@ function applyManualLinkResult(updatedItem) {
 
 // 已报送人工判定（确认已报送 / 不是同一条 / 撤销）成功后的局部更新：把返回的
 // prior_match 合并进缓存条目，复用轮询的组件更新并同步状态指纹，不重拉报告；
-// 与 applyManualLinkResult 同一套路（prior_matches.js 调用）
-function applyPriorMatchDecisionResult(itemId, priorMatch) {
+// 与 applyManualLinkResult 同一套路（prior_matches.js 调用）。确认已报送时后端可能
+// 顺带从命中的更早条目带回原文（link 为回链字段），一并合并，卡片随即显示「原文」
+function applyPriorMatchDecisionResult(itemId, priorMatch, link) {
     const index = activeReportItems.findIndex(
         item => String(item.id) === String(itemId)
     );
     if (index === -1) return;
-    activeReportItems[index] = { ...activeReportItems[index], prior_match: priorMatch };
+    activeReportItems[index] = {
+        ...activeReportItems[index],
+        ...(link || {}),
+        prior_match: priorMatch
+    };
     updateReportStatusComponents(activeReportId, activeReportItems);
     activeReportStatusSignature = reportStatusSignature(
         activeReportItems, activeReportPriorMatchPending

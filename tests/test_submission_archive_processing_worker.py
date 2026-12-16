@@ -207,6 +207,7 @@ def test_prior_matching_refetches_article_id_after_link(
             self.fetch_count = 0
             self.persisted: list[dict[str, Any]] = []
             self.completed: list[str] = []
+            self.inherit_calls: list[dict[str, Any]] = []
 
         def fetch_report(self, report_id: str) -> dict[str, Any]:
             assert report_id == "report-1"
@@ -261,6 +262,10 @@ def test_prior_matching_refetches_article_id_after_link(
             self.persisted = list(kwargs["matches"])
             return len(self.persisted)
 
+        def inherit_prior_item_links(self, **kwargs: Any) -> list[dict[str, Any]]:
+            self.inherit_calls.append(kwargs)
+            return [{"id": "feedback-item"}]
+
         def mark_prior_match_completed(self, report_id: str) -> None:
             self.completed.append(report_id)
 
@@ -285,6 +290,9 @@ def test_prior_matching_refetches_article_id_after_link(
     assert namespace.persisted[0]["match_method"] == "article"
     assert namespace.completed == ["report-1"]
     assert result["article"] == 1
+    # 判定完立即对本期全部条目尝试从更早条目带回原文
+    assert namespace.inherit_calls == [{"item_ids": ["feedback-item"]}]
+    assert result["inherited_links"] == 1
 
 
 def test_prior_match_recompute_is_idempotent(
@@ -330,6 +338,9 @@ def test_prior_match_recompute_is_idempotent(
             self.rows = [dict(match) for match in kwargs["matches"]]
             return len(self.rows)
 
+        def inherit_prior_item_links(self, **kwargs: Any) -> list[dict[str, Any]]:
+            return []
+
         def mark_prior_match_completed(self, report_id: str) -> None:
             self.completed.append(report_id)
 
@@ -360,6 +371,9 @@ def test_non_feedback_report_skips_prior_matching(
 
         def fetch_report(self, report_id: str) -> dict[str, Any]:
             return {"id": report_id, "report_type": "zongbao", "items": []}
+
+        def inherit_prior_item_links(self, **kwargs: Any) -> list[dict[str, Any]]:
+            return []
 
         def mark_prior_match_completed(self, report_id: str) -> None:
             self.completed.append(report_id)
@@ -417,6 +431,9 @@ def test_prior_matching_marks_completed_when_candidates_are_empty(
             self.replaced = True
             return 0
 
+        def inherit_prior_item_links(self, **kwargs: Any) -> list[dict[str, Any]]:
+            return []
+
         def mark_prior_match_completed(self, report_id: str) -> None:
             self.completed.append(report_id)
 
@@ -455,6 +472,9 @@ def test_prior_matching_marks_completed_when_processing_raises(
         def fetch_report(self, report_id: str) -> dict[str, Any]:
             assert report_id == "report-1"
             return self.report
+
+        def inherit_prior_item_links(self, **kwargs: Any) -> list[dict[str, Any]]:
+            return []
 
         def mark_prior_match_completed(self, report_id: str) -> None:
             self.completed.append(report_id)
@@ -510,6 +530,9 @@ def test_recompute_single_and_all_reports_use_completion_path(
 
         def replace_item_duplicate_matches(self, **_kwargs: Any) -> int:
             return 0
+
+        def inherit_prior_item_links(self, **kwargs: Any) -> list[dict[str, Any]]:
+            return []
 
         def mark_prior_match_completed(self, report_id: str) -> None:
             self.completed.append(report_id)

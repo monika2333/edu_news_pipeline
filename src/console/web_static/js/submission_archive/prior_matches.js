@@ -103,10 +103,11 @@ async function submitPriorMatchDecision(decision) {
             body: JSON.stringify({ decision })
         });
         if (priorMatchesState.itemId !== itemId) return;
-        applyPriorMatchDecisionResult(itemId, data.prior_match);
+        applyPriorMatchDecisionResult(itemId, data.prior_match, data.link);
         const updated = activeReportItems.find(entry => String(entry.id) === String(itemId));
         renderPriorMatchesFooter(updated);
-        toast(decision === 'submitted' ? '已确认为已报送'
+        toast(decision === 'submitted'
+            ? (data.link ? '已确认为已报送，并带回原文' : '已确认为已报送')
             : decision === 'not_submitted' ? '已判定为未报送' : '已撤销判断');
     } catch (error) {
         if (priorMatchesState.itemId !== itemId) return;

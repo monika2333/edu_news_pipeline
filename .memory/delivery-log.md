@@ -4,6 +4,7 @@
 
 | 日期 | 功能 | 合入 | archive |
 |---|---|---|---|---|
+| 2026-12-16 | 报送存档：反馈条目判定为已报送后自动带回原文。用户反馈改过标题的稿件，即便已匹配到已报送（或手动改成确定已报送）仍显示没匹配到原文、要人工检索绑定。新增 `inherit_prior_item_links`：命中的更早综报/晚报条目已有原文时写回反馈条目回链；判定 worker 写完匹配后执行一次，人工「确认已报送」同事务执行并在响应 `link` 字段带回，前端 `applyPriorMatchDecisionResult` 合并后卡片即显示「原文」。不覆盖已有回链、人工解绑、否决过同一篇的；撤销/判未报送不回滚。存量可跑 `python -m src.cli.main submission-feedback-dedup --all` 补。新增 6 条真实 DB 用例；rebase 到 b349b2e 后本地 Postgres 全量 2209 passed（余 2 条 migration replay：本机 PG16）；ruff 全绿；`data_flow.md` 同步 | 本次提交 | — |
 | 2026-12-16 | 原文抽屉分数旁加 ⓘ 评分反馈入口（筛选页、报送存档、值班汇总三处抽屉）：用户常遇到「报送稿里有这条但自己打分不够高」，想就地标偏低并写理由。复用 `score_feedback.js` 控件，走通用 `/api/articles/score-feedback`（抽屉可能打开范围外的文章）；`/api/articles/content` 新增 `score_feedback`（与列表同口径绑定当前 prompt_key+version）；任一处改反馈后同页同 article_id 的卡片控件与抽屉缓存同步。新增 4 条 jsdom 用例、1 条接口用例；全量与改动前失败集合相同（均为本地无 Postgres），ruff 全绿 | 本次提交 | — |
 | 2026-12-14 | 流水线收尾输出精简：`run_pipeline_once` 人读摘要只保留 run_id/status/起止时间，逐步 `step …` 行只在失败时打印（带错误），`artifact …` 行不再打印（运行记录与 `--json` 仍完整）。用户嫌与流水并行汇总重复。新增 1 条用例 | 本次提交 | — |
 | 2026-12-14 | 头条/腾讯抓取日志去掉「Reached existing … stopping pagination for this author」两句（用户嫌无用）；翻页逻辑不变 | 本次提交 | — |

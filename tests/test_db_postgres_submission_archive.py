@@ -1366,7 +1366,7 @@ def test_set_item_prior_match_decision_rejects_missing_or_not_decidable() -> Non
         actor_user_id="actor-id",
     )
 
-    assert missing == {"state": "not_found", "prior_match": None}
+    assert missing == {"state": "not_found", "prior_match": None, "link": None}
     assert deterministic["state"] == "not_decidable"
     assert deterministic["prior_match"]["decidable"] is False
     assert len(missing_cursor.calls) == 1
@@ -1414,8 +1414,8 @@ def test_set_item_prior_match_decision_rejects_non_feedback_or_pending_report() 
     )
 
     # 综报/晚报条目本身就是报送物；判定进行中时命中尚未落库，两者都不可判
-    assert zongbao == {"state": "not_decidable", "prior_match": None}
-    assert pending == {"state": "not_decidable", "prior_match": None}
+    assert zongbao == {"state": "not_decidable", "prior_match": None, "link": None}
+    assert pending == {"state": "not_decidable", "prior_match": None, "link": None}
     # 报告校验不过就不该继续查摘要、更不该执行 update
     assert len(zongbao_cursor.calls) == 2
     assert len(pending_cursor.calls) == 2
@@ -1482,7 +1482,7 @@ def test_set_item_prior_match_decision_rejects_dismissal_without_matches() -> No
     )
 
     # 无命中条目默认就是未报送，「不是同一条」无从谈起
-    assert result == {"state": "not_decidable", "prior_match": None}
+    assert result == {"state": "not_decidable", "prior_match": None, "link": None}
     assert len(cursor.calls) == 3
 
 
@@ -1504,7 +1504,7 @@ def test_set_item_prior_match_decision_revokes_unmatched_confirmation() -> None:
     )
 
     # 撤销无命中条目的确认后摘要合法地消失：无命中且无判定 → 无 prior_match
-    assert result == {"state": "updated", "prior_match": None}
+    assert result == {"state": "updated", "prior_match": None, "link": None}
     assert len(cursor.calls) == 5
 
 

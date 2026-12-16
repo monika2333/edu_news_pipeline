@@ -213,6 +213,7 @@ def _empty_prior_match_summary() -> dict[str, int]:
         "title_hash": 0,
         "vector": 0,
         "matches": 0,
+        "inherited_links": 0,
     }
 
 
@@ -261,11 +262,16 @@ def process_report_prior_matches(
             item_ids=item_ids,
             matches=matches,
         )
+        # 判定为已报送的条目，若命中的更早条目已有原文，直接沿用（不用再人工绑定）
+        inherited = adapter.submission_archive.inherit_prior_item_links(
+            item_ids=item_ids,
+        )
         log_info(
             WORKER,
             f"Prior matches for report {report_id}: items={len(items)}, "
             f"candidates={len(candidates)}, article={counts['article']}, "
-            f"title_hash={counts['title_hash']}, vector={counts['vector']}.",
+            f"title_hash={counts['title_hash']}, vector={counts['vector']}, "
+            f"inherited_links={len(inherited)}.",
         )
         return {
             "embedded": embedded,
@@ -273,6 +279,7 @@ def process_report_prior_matches(
             "candidates": len(candidates),
             **counts,
             "matches": persisted,
+            "inherited_links": len(inherited),
         }
     finally:
         adapter.submission_archive.mark_prior_match_completed(report_id)
@@ -293,16 +300,19 @@ def recompute_feedback_prior_matches(
         )
     embedded = backfill_archive_embeddings()
     total_matches = 0
+    total_inherited = 0
     for current_report_id in report_ids:
         summary = process_report_prior_matches(
             current_report_id,
             backfill=False,
         )
         total_matches += summary["matches"]
+        total_inherited += summary["inherited_links"]
     return {
         "reports": len(report_ids),
         "embedded": embedded,
         "matches": total_matches,
+        "inherited_links": total_inherited,
     }
 
 

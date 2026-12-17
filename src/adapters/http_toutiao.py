@@ -35,6 +35,11 @@ USER_AGENT = (
 NAVIGATION_MAX_ATTEMPTS = 3
 INFO_MAX_ATTEMPTS = 3
 RETRY_BASE_DELAY_SECONDS = 1.5
+VIDEO_PLACEHOLDER = "视频加载中..."
+_VIDEO_CAPTION_HEADLINE = re.compile(
+    r"^(?P<lead>(?:\s*#[^\s#【】]+)*\s*)【(?P<title>[^【】]+)】(?P<rest>.*)$",
+    re.S,
+)
 
 def _backoff_delay(attempt: int) -> float:
     return RETRY_BASE_DELAY_SECONDS * (2 ** max(0, attempt - 1))
@@ -487,6 +492,29 @@ def feed_item_to_row(item: FeedItem, article_id: str, *, fetched_at: datetime) -
     }
 
 
+def split_video_caption(caption: str) -> Optional[Tuple[str, str]]:
+    """Split an explicit ``[#tags]【headline】body`` video caption.
+
+    Toutiao video details carry no text body (``content`` only renders as
+    ``VIDEO_PLACEHOLDER``); the caption in ``title`` is all the text there is.
+    Some captions mark their headline with 【...】 at the start (allowing leading
+    hashtags). Only those can be split without guessing; return None otherwise
+    so the caller can keep the original title intact.
+    """
+
+    text = (caption or "").strip()
+    match = _VIDEO_CAPTION_HEADLINE.match(text)
+    if match is None:
+        return None
+    title = match.group("title").strip()
+    rest = match.group("rest").strip()
+    lead = match.group("lead").strip()
+    if not title or not rest:
+        return None
+    body = f"{lead} {rest}".strip() if lead else rest
+    return title, body
+
+
 def build_detail_update(
     item: FeedItem,
     article_id: str,
@@ -505,11 +533,24 @@ def build_detail_update(
         except (TypeError, ValueError):
             continue
     publish_iso = data.get("publish_time_iso") or to_iso(publish_time) or item.publish_time_iso
+    title = (data.get("title") or item.title or "").strip()
+    content_markdown = html_to_markdown(data.get("content") or "")
+    if content_markdown.strip() == VIDEO_PLACEHOLDER and title:
+        # 头条小视频的详情 content 只有视频播放器壳，html_to_markdown 后只剩
+        # 「视频加载中...」；真正可用的文字在 title 的完整文案里。不处理的话
+        # 正文永远命中不了教育关键词闸门（只查 content_markdown），稿件只会
+        # 留在 raw_articles，在检索里显示「仅抓取未入库」。
+        split = split_video_caption(title)
+        if split is not None:
+            title, content_markdown = split
+        else:
+            # 没有显式【标题】的文案无法可靠拆标题，保留原标题，整段当正文。
+            content_markdown = title
     return {
         'token': item.token,
         'profile_url': item.profile_url,
         'article_id': str(article_id),
-        'title': (data.get("title") or item.title or "").strip(),
+        'title': title,
         'source': (data.get("source") or data.get("detail_source") or item.source or "").strip(),
         'publish_time': publish_time,
         'publish_time_iso': parse_iso_datetime(publish_iso),
@@ -517,7 +558,7 @@ def build_detail_update(
         'summary': item.summary,
         'comment_count': item.comment_count,
         'digg_count': item.digg_count,
-        'content_markdown': html_to_markdown(data.get("content") or ""),
+        'content_markdown': content_markdown,
         'detail_fetched_at': detail_fetched_at,
     }
 
@@ -525,6 +566,7 @@ def build_detail_update(
 __all__ = [
     "FeedItem",
     "PROFILE_NAME_TIMEOUT_SECONDS",
+    "VIDEO_PLACEHOLDER",
     "parse_author_input",
     "fetch_feed_items",
     "fetch_profile_display_name",
@@ -532,4 +574,5 @@ __all__ = [
     "feed_item_to_row",
     "build_detail_update",
     "resolve_article_id_from_feed",
+    "split_video_caption",
 ]

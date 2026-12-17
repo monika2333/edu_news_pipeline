@@ -11,6 +11,7 @@ from src.adapters.http_toutiao import (
     build_detail_update,
     feed_item_to_row,
     parse_author_input,
+    split_video_caption,
 )
 
 
@@ -391,3 +392,96 @@ def test_build_detail_update_falls_back_entirely_to_feed_item() -> None:
     }
     assert row["publish_time_iso"] != datetime.fromisoformat("2001-02-03T04:05:06+00:00")
     assert "fetched_at" not in row
+
+
+_VIDEO_PLACEHOLDER_HTML = (
+    '<p><div class="tt-video-box" tt-videoid="v0d910g10002dcgvunda0nc13aiiatc0">'
+    "视频加载中...</div></p>"
+)
+
+
+def test_split_video_caption_splits_bracketed_headline_without_guessing() -> None:
+    caption = (
+        "【北京石景山率先启动全域贯通培养，小升初对口直升比例提升到90%】"
+        "#媒体原创 记者从正在召开的北京市石景山区两会上了解到，"
+        "石景山区在全市率先启动全域十五年贯通培养改革。"
+        "（北京日报客户端记者 孙云柯 编辑 孟紫薇）"
+    )
+
+    assert split_video_caption(caption) == (
+        "北京石景山率先启动全域贯通培养，小升初对口直升比例提升到90%",
+        "#媒体原创 记者从正在召开的北京市石景山区两会上了解到，"
+        "石景山区在全市率先启动全域十五年贯通培养改革。"
+        "（北京日报客户端记者 孙云柯 编辑 孟紫薇）",
+    )
+
+
+def test_split_video_caption_keeps_leading_hashtags_in_the_body() -> None:
+    assert split_video_caption(
+        "#媒体原创 【警惕冒充车辆召回的短信骗局】近期，多地车主收到“车辆召回”短信。"
+    ) == (
+        "警惕冒充车辆召回的短信骗局",
+        "#媒体原创 近期，多地车主收到“车辆召回”短信。",
+    )
+    assert split_video_caption("#媒体原创【标题】正文") == ("标题", "#媒体原创 正文")
+
+
+def test_split_video_caption_returns_none_when_no_bracketed_headline_at_start() -> None:
+    assert split_video_caption("韩国人来中国爱买什么？答案让人意外") is None
+    assert split_video_caption("国台办回应高市早苗 【国台办回应高市早苗】正文") is None
+    assert split_video_caption("【只有标题】") is None
+    assert split_video_caption("【标题】   ") is None
+    assert split_video_caption("【】正文") is None
+
+
+def test_build_detail_update_splits_bracketed_video_caption_into_title_and_body() -> None:
+    detail_fetched_at = datetime(2026, 12, 17, 1, 30, tzinfo=timezone.utc)
+    caption = (
+        "【北京石景山率先启动全域贯通培养，小升初对口直升比例提升到90%】"
+        "#媒体原创 记者从正在召开的北京市石景山区两会上了解到，"
+        "石景山区教育委员会主任孟驰表示这项改革给学生成长带来了实实在在的变化。"
+    )
+
+    row = build_detail_update(
+        _feed_item(title=caption),
+        "7719732032099926067",
+        {"title": caption, "source": "北京日报", "content": _VIDEO_PLACEHOLDER_HTML},
+        detail_fetched_at=detail_fetched_at,
+    )
+
+    assert row["title"] == "北京石景山率先启动全域贯通培养，小升初对口直升比例提升到90%"
+    assert row["content_markdown"] == (
+        "#媒体原创 记者从正在召开的北京市石景山区两会上了解到，"
+        "石景山区教育委员会主任孟驰表示这项改革给学生成长带来了实实在在的变化。"
+    )
+    assert row["title"] != row["content_markdown"]
+
+
+def test_build_detail_update_uses_unsplit_video_caption_as_body() -> None:
+    detail_fetched_at = datetime(2026, 12, 17, 1, 30, tzinfo=timezone.utc)
+    caption = "小学转学生专程返校看老同学，老师配合制造体育课一转身的惊喜与感动"
+
+    row = build_detail_update(
+        _feed_item(title=caption),
+        "1234567890123456",
+        {"title": caption, "content": _VIDEO_PLACEHOLDER_HTML},
+        detail_fetched_at=detail_fetched_at,
+    )
+
+    assert row["title"] == caption
+    assert row["content_markdown"] == caption
+
+
+def test_build_detail_update_does_not_split_a_normal_article_with_bracketed_title() -> None:
+    detail_fetched_at = datetime(2026, 12, 17, 1, 30, tzinfo=timezone.utc)
+    caption = "【专题】这是一篇正常文章的标题"
+
+    row = build_detail_update(
+        _feed_item(title=caption),
+        "1234567890123456",
+        {"title": caption, "content": "<p>正文第一段</p><p>正文第二段</p>"},
+        detail_fetched_at=detail_fetched_at,
+    )
+
+    assert row["title"] == caption
+    assert row["content_markdown"] == "正文第一段\n\n正文第二段"

@@ -143,7 +143,9 @@ function renderReviewView() {
 
 function renderGroupedReviewItems(items) {
     if (!items || !items.length) {
-        return '<div class="empty">当前列表为空</div>';
+        return state.reviewTodayOnly
+            ? '<div class="empty">今天入库的新闻里没有条目（已开启「只看今天」）</div>'
+            : '<div class="empty">当前列表为空</div>';
     }
     const buckets = {};
     items.forEach(item => {
@@ -201,7 +203,9 @@ function bindReviewGroupToggles() {
 
 function renderSortableReviewItems(items) {
     if (!items || !items.length) {
-        return '<div class="empty">当前列表为空</div>';
+        return state.reviewTodayOnly
+            ? '<div class="empty">今天入库的新闻里没有条目（已开启「只看今天」）</div>'
+            : '<div class="empty">当前列表为空</div>';
     }
     const buckets = {};
     items.forEach(item => {

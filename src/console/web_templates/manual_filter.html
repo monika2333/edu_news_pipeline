@@ -122,9 +122,14 @@
         </div>
         {% else %}
         {# 汇总审阅（is_admin_review）：无 tab 切换，操作区放跨桶的一键清空
-           与按收录日期的清理旧新闻，与底部工具条上的排序/预览保持物理距离。 #}
+           与按收录日期的清理旧新闻，与底部工具条上的排序/预览保持物理距离。
+           「只看今天」是低频开关（2026-12-19 用户拍板放这里、默认关、不记忆），
+           按新闻入库日期（上海时区）只显示当天条目，不动任何数据。 #}
         <div class="workspace-tabs-row">
             <div class="workspace-tab-actions">
+                <button class="btn btn-secondary workspace-tab-action" id="btn-review-today-only"
+                    type="button" aria-pressed="false"
+                    title="只显示今天入库的新闻，旧条目仍在，再点一次恢复全部">只看今天</button>
                 <button class="btn btn-secondary btn-clear-review-buckets" id="btn-clear-review-buckets"
                     type="button">一键清空</button>
                 <button class="btn btn-secondary workspace-tab-action" id="btn-open-review-cleanup"

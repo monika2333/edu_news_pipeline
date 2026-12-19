@@ -94,6 +94,7 @@ class ManualReviewsNamespace:
         max_score: Optional[float] = None,
         decided_since: Optional[date] = None,
         batch_decided_at: Optional[datetime] = None,
+        created_on: Optional[date] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
         with self._adapter._cursor() as cur:
             return fetch_manual_reviews(
@@ -116,6 +117,7 @@ class ManualReviewsNamespace:
                 max_score=max_score,
                 decided_since=decided_since,
                 batch_decided_at=batch_decided_at,
+                created_on=created_on,
             )
 
     def fetch_cluster_sources(

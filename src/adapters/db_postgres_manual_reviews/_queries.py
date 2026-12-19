@@ -150,6 +150,7 @@ def fetch_manual_reviews(
     max_score: Optional[float] = None,
     decided_since: Optional[date] = None,
     batch_decided_at: Optional[datetime] = None,
+    created_on: Optional[date] = None,
 ) -> Tuple[List[Dict[str, Any]], int]:
     limit = max(1, min(int(limit or 30), 200))
     offset = max(0, int(offset or 0))
@@ -170,6 +171,7 @@ def fetch_manual_reviews(
         max_score=max_score,
         decided_since=decided_since,
         batch_decided_at=batch_decided_at,
+        created_on=created_on,
     )
     where_sql = " AND ".join(clauses)
     order_by_sql = _manual_review_order_by(status=status, order_by_decided_at=order_by_decided_at)

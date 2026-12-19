@@ -41,6 +41,7 @@ def _paginate_by_status(
     duty_unprocessed_only: bool = False,
     refine_filters: Optional[Dict[str, Any]] = None,
     discard_filters: Optional[Dict[str, Any]] = None,
+    created_on: Optional[date] = None,
 ) -> Dict[str, Any]:
     adapter = get_adapter()
     limit = max(1, min(int(limit or 30), 200))
@@ -65,6 +66,8 @@ def _paginate_by_status(
         **(refine_filters or {}),
         **(discard_filters or {}),
     }
+    if created_on is not None:
+        fetch_kwargs["created_on"] = created_on
     rows, total = adapter.manual_reviews.fetch(  # type: ignore[attr-defined]
         **fetch_kwargs,
     )
@@ -256,10 +259,18 @@ def list_review(
     limit: int = 30,
     offset: int = 0,
     report_type: str = DEFAULT_REPORT_TYPE,
+    created_on: Optional[date] = None,
 ) -> Dict[str, Any]:
     decision = decision if decision in ("selected", "backup") else "selected"
     target_report_type = _normalize_report_type(report_type)
-    logger.info("Listing review items: decision=%s limit=%s offset=%s report_type=%s", decision, limit, offset, target_report_type)
+    logger.info(
+        "Listing review items: decision=%s limit=%s offset=%s report_type=%s created_on=%s",
+        decision,
+        limit,
+        offset,
+        target_report_type,
+        created_on,
+    )
     return _paginate_by_status(
         decision,
         owner_user_id=owner_user_id,
@@ -267,6 +278,7 @@ def list_review(
         offset=offset,
         only_ready=False,
         report_type=target_report_type,
+        created_on=created_on,
     )
 
 

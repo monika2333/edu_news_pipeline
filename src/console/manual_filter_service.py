@@ -67,6 +67,7 @@ def list_review(
     limit: int = 30,
     offset: int = 0,
     report_type: str = DEFAULT_REPORT_TYPE,
+    created_on: Optional[date] = None,
 ) -> Dict[str, Any]:
     return _list_review(
         decision,
@@ -74,6 +75,7 @@ def list_review(
         limit=limit,
         offset=offset,
         report_type=report_type,
+        created_on=created_on,
     )
 
 

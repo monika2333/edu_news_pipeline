@@ -266,14 +266,17 @@ def list_review_api(
     limit: int = 30,
     offset: int = 0,
     report_type: str = "zongbao",
+    created_on: Optional[date] = None,
     user: ConsoleUser = Depends(require_admin_workspace_user),
 ) -> Dict[str, Any]:
+    """汇总审阅列表；created_on 只看该日（上海时区）入库的新闻。"""
     return manual_filter_service.list_review(
         decision,
         owner_user_id=str(user.user_id),
         limit=limit,
         offset=offset,
         report_type=report_type,
+        created_on=created_on,
     )
 
 

@@ -2,6 +2,35 @@
 
 // --- Review Tab Data ---
 
+// 用 Intl 按 Asia/Shanghai 计算自然日，与后端入库日期口径一致
+function reviewShanghaiToday() {
+    return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Shanghai',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    }).format(new Date());
+}
+
+function syncReviewTodayOnlyButton() {
+    const btn = elements.reviewTodayOnlyBtn;
+    if (!btn) return;
+    btn.classList.toggle('active', Boolean(state.reviewTodayOnly));
+    btn.setAttribute('aria-pressed', state.reviewTodayOnly ? 'true' : 'false');
+}
+
+// 「只看今天」只改变列表取数范围（服务端按入库日期过滤），不写任何数据。
+// 开启时排序模式不可用：/order 按传入顺序重写 rank，只传当天子集会打乱
+// 与被隐藏条目的相对顺序。
+async function toggleReviewTodayOnly() {
+    state.reviewTodayOnly = !state.reviewTodayOnly;
+    if (state.reviewTodayOnly && typeof isSortMode !== 'undefined' && isSortMode) {
+        isSortMode = false;
+    }
+    syncReviewTodayOnlyButton();
+    await loadReviewData();
+}
+
 async function loadReviewData() {
     if (!elements.reviewList) return;
     const listEmpty = !elements.reviewList.querySelector('.article-card');
@@ -23,6 +52,11 @@ async function loadReviewData() {
             report_type: state.reviewReportType,
             _t: now
         });
+        if (state.reviewTodayOnly) {
+            const today = reviewShanghaiToday();
+            paramsSelected.set('created_on', today);
+            paramsBackup.set('created_on', today);
+        }
 
         const [selRes, bakRes] = await Promise.all([
             workspaceFetch(`${API_BASE}/review?${paramsSelected.toString()}`),

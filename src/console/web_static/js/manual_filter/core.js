@@ -48,6 +48,8 @@ let state = {
     latestIngestedAt: null,
     reviewView: 'selected',
     reviewReportType: 'zongbao',
+    // 汇总审阅「只看今天」：默认关、不写 localStorage，刷新即恢复显示全部
+    reviewTodayOnly: false,
     filterAssignReportType: readStoredAssignReportType(),
     // 值班工作区不渲染该开关，恒为 'all'，避免同浏览器管理员会话的存储值泄漏到值班请求
     filterDutyScope: IS_DUTY_WORKSPACE ? 'all' : readStoredFilterDutyScope(),
@@ -121,6 +123,7 @@ const elements = {
     discardExitAllBtn: document.getElementById('btn-discard-exit-all'),
     discardBulkTarget: document.getElementById('discard-bulk-target'),
     sortToggleBtn: document.getElementById('btn-toggle-sort'),
+    reviewTodayOnlyBtn: document.getElementById('btn-review-today-only'),
     reportTypeButtons: document.querySelectorAll('.report-type-btn'),
     reportTypeTab: document.getElementById('report-type-tab'),
     reportTypeTabText: document.getElementById('report-type-tab-text'),

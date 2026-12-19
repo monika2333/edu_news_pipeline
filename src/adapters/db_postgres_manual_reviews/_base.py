@@ -201,6 +201,7 @@ def _build_manual_review_filters(
     max_score: Optional[float] = None,
     decided_since: Optional[date] = None,
     batch_decided_at: Optional[datetime] = None,
+    created_on: Optional[date] = None,
 ) -> Tuple[List[str], List[Any]]:
     clauses: List[str] = ["mr.owner_user_id = %s"]
     params: List[Any] = [owner_user_id]
@@ -244,6 +245,10 @@ def _build_manual_review_filters(
     )
     clauses.extend(decided_clauses)
     params.extend(decided_params)
+    # 汇总审阅「只看当天」：按新闻入库日期（上海时区）过滤，与清理旧新闻同口径
+    if created_on is not None:
+        clauses.append(f"{CREATED_LOCAL_DATE_EXPRESSION} = %s")
+        params.append(created_on)
     return clauses, params
 
 

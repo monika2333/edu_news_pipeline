@@ -682,40 +682,6 @@ def test_admin_review_is_an_independent_workspace() -> None:
     assert 'id="filter-hide-submitted"' not in html
 
 
-def test_clear_review_buckets_button_only_on_admin_review() -> None:
-    admin_review = _build_client().get("/admin/review")
-
-    assert admin_review.status_code == 200
-    assert 'id="btn-clear-review-buckets"' in admin_review.text
-    assert 'class="workspace-tabs-row"' in admin_review.text
-    assert 'class="workspace-tab-actions"' in admin_review.text
-    assert 'id="clear-review-buckets-modal"' in admin_review.text
-    assert 'id="btn-clear-review-cancel"' in admin_review.text
-    assert 'id="btn-clear-review-confirm"' in admin_review.text
-    assert 'id="clear-count-zongbao-selected"' in admin_review.text
-    assert 'id="clear-count-zongbao-backup"' in admin_review.text
-    assert 'id="clear-count-wanbao-selected"' in admin_review.text
-    assert 'id="clear-count-wanbao-backup"' in admin_review.text
-    assert "全量新闻筛选 → 放弃" in admin_review.text
-
-    filter_page = _build_client().get("/manual_filter")
-    assert filter_page.status_code == 200
-    assert 'id="btn-clear-review-buckets"' not in filter_page.text
-    assert 'id="clear-review-buckets-modal"' not in filter_page.text
-
-    duty_page = _build_editor_client().get("/duty")
-    assert duty_page.status_code == 200
-    assert 'id="btn-clear-review-buckets"' not in duty_page.text
-    assert 'id="clear-review-buckets-modal"' not in duty_page.text
-
-    scripts_dir = Path(__file__).parents[1] / "src/console/web_static/js/manual_filter"
-    review_data_script = (scripts_dir / "review_tab_data.js").read_text(encoding="utf-8")
-    init_script = (scripts_dir / "init.js").read_text(encoding="utf-8")
-    assert "clear-review-buckets" in review_data_script
-    assert "body: JSON.stringify({ scope: 'all' })" in review_data_script
-    assert "handleClearReviewBuckets" in init_script
-
-
 def test_review_cleanup_button_only_on_admin_review() -> None:
     admin_review = _build_client().get("/admin/review")
 
@@ -747,46 +713,6 @@ def test_review_cleanup_button_only_on_admin_review() -> None:
     assert "cleanup-review-buckets" in review_data_script
     assert "handleReviewCleanupDateChange" in review_data_script
     assert "confirmReviewCleanup" in init_script
-
-
-def test_clear_review_buckets_button_state_stays_fresh() -> None:
-    """一键清空按钮的状态同步：断言全部落在剥离注释后的函数体切片上。"""
-    scripts_dir = Path(__file__).parents[1] / "src/console/web_static/js/manual_filter"
-    utils_source = _strip_js_comments(
-        (scripts_dir / "utils.js").read_text(encoding="utf-8")
-    )
-    review_data_source = _strip_js_comments(
-        (scripts_dir / "review_tab_data.js").read_text(encoding="utf-8")
-    )
-
-    # loadStats 是所有计数刷新的汇合点：末尾同步按钮空态，并返回成功与否
-    # 右边界取函数体的零缩进收尾括号，不依赖下一个函数的名字
-    load_stats_body = utils_source.split(
-        "async function loadStats()", maxsplit=1
-    )[1].split("\n}\n", maxsplit=1)[0]
-    assert "updateClearReviewBucketsButton();" in load_stats_body
-    assert "return true;" in load_stats_body
-    assert "return false;" in load_stats_body
-
-    # 刷新计数失败时不得用陈旧数字打开确认框，且要恢复按钮状态
-    handle_body = review_data_source.split(
-        "async function handleClearReviewBuckets()", maxsplit=1
-    )[1].split("async function confirmClearReviewBuckets()", maxsplit=1)[0]
-    assert "const statsLoaded = await loadStats();" in handle_body
-    assert "if (!statsLoaded)" in handle_body
-    # 断言限定在 if (!statsLoaded) 块内部：块外还有两处 return;，在函数体范围断言会恒真
-    stats_fail_block = handle_body.split(
-        "if (!statsLoaded) {", maxsplit=1
-    )[1].split("\n    }", maxsplit=1)[0]
-    assert "updateClearReviewBucketsButton();" in stats_fail_block
-    assert "return;" in stats_fail_block
-
-    # finally 里这次调用是清空请求失败路径上恢复主按钮的唯一位置，不能当重复代码删掉
-    confirm_body = review_data_source.split(
-        "async function confirmClearReviewBuckets()", maxsplit=1
-    )[1]
-    finally_block = confirm_body.split("} finally {", maxsplit=1)[1]
-    assert "updateClearReviewBucketsButton();" in finally_block
 
 
 def test_duty_summary_collapses_shift_panel_by_default(
@@ -1337,6 +1263,8 @@ def test_manual_filter_duty_scope_switch_admin_only() -> None:
 
 # 账号菜单是公共片段（_account_menu.html），六个管理员主视图/管理页都必须包含
 # 「用户与排班」与「系统设置」两项；漏掉任何一个页面都应立刻红。
+
+
 @pytest.mark.parametrize(
     "path",
     [
@@ -1348,6 +1276,8 @@ def test_manual_filter_duty_scope_switch_admin_only() -> None:
         "/submission-archive",
     ],
 )
+
+
 def test_admin_pages_account_menu_includes_users_and_settings_entries(
     monkeypatch: MonkeyPatch, path: str
 ) -> None:
@@ -1373,3 +1303,23 @@ def test_duty_workspace_account_menu_has_no_admin_entries() -> None:
         r'class="account-menu-item[^"]*" href="/admin"[^>]*>用户与排班</a>', html
     )
     assert 'href="/admin/settings"' not in html
+
+
+def test_clear_review_buckets_is_removed() -> None:
+    """一键清空已于 2026-12-20 删除（清理旧新闻可覆盖且可撤销），不要加回。"""
+    client = _build_client()
+    admin_review = client.get("/admin/review")
+    assert admin_review.status_code == 200
+    assert 'id="btn-clear-review-buckets"' not in admin_review.text
+    assert 'id="clear-review-buckets-modal"' not in admin_review.text
+    assert "一键清空" not in admin_review.text
+    assert 'id="btn-open-review-cleanup"' in admin_review.text
+
+    response = client.post("/api/manual_filter/clear-review-buckets", json={"scope": "all"})
+    assert response.status_code in (404, 405)
+
+    scripts_dir = Path(__file__).parents[1] / "src/console/web_static/js/manual_filter"
+    for name in ("review_tab_data.js", "init.js", "core.js", "utils.js"):
+        source = (scripts_dir / name).read_text(encoding="utf-8")
+        assert "clear-review-buckets" not in source
+        assert "ClearReviewBuckets" not in source

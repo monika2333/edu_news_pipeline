@@ -736,49 +736,6 @@ def test_cluster_singleton_uses_owner_pending_and_null_sentiment_positive_bucket
     assert b_singletons == []
 
 
-def test_owner_clear_only_discards_current_admin_buckets(
-    duty_filter_adapter: PostgresAdapter,
-) -> None:
-    with duty_filter_adapter._cursor() as cur:
-        cur.execute(
-            """
-            UPDATE manual_reviews
-            SET status = 'selected', rank = 1
-            WHERE owner_user_id = %s AND article_id = %s
-            """,
-            (OWNER_USER_ID, UNPROCESSED),
-        )
-        cur.execute(
-            """
-            INSERT INTO manual_reviews (
-                owner_user_id, article_id, status, rank, version
-            )
-            VALUES (%s, %s, 'backup', 1, 1)
-            """,
-            (SECOND_OWNER_USER_ID, UNPROCESSED),
-        )
-
-    duty_filter_adapter.clear_review_buckets_for_owner_as_user(
-        owner_user_id=OWNER_USER_ID,
-        actor_username="admin-a",
-        actor_user_id=OWNER_USER_ID,
-        trigger="manual",
-    )
-    with duty_filter_adapter._cursor() as cur:
-        cur.execute(
-            """
-            SELECT owner_user_id::text AS owner_user_id, status
-            FROM manual_reviews
-            WHERE article_id = %s
-            ORDER BY owner_user_id
-            """,
-            (UNPROCESSED,),
-        )
-        after_owner_clear = cur.fetchall()
-
-    assert [row["status"] for row in after_owner_clear] == ["discarded", "backup"]
-
-
 def test_submission_link_body_collapses_admin_rows_by_archive_then_update(
     duty_filter_adapter: PostgresAdapter,
 ) -> None:

@@ -496,36 +496,6 @@ def bulk_restore_candidates(
     )
 
 
-def clear_review_buckets(
-    *,
-    owner_user_id: str,
-    actor_username: str,
-    actor_user_id: str,
-    trigger: str,
-    request_id: Optional[str] = None,
-) -> dict[str, Any]:
-    if owner_user_id != actor_user_id:
-        raise PermissionError("只能清空当前管理员自己的工作区")
-    after = get_adapter().clear_review_buckets_for_owner_as_user(
-        owner_user_id=owner_user_id,
-        actor_username=actor_username,
-        actor_user_id=actor_user_id,
-        trigger=trigger,
-        request_id=request_id,
-    )
-    buckets = {
-        "zongbao": {"selected": 0, "backup": 0},
-        "wanbao": {"selected": 0, "backup": 0},
-    }
-    for row in after:
-        report_type = _normalize_report_type(row.get("report_type"))
-        previous_status = str(row.get("previous_status") or "")
-        if previous_status not in {"selected", "backup"}:
-            continue
-        buckets[report_type][previous_status] += 1
-    return {"total": len(after), "buckets": buckets}
-
-
 __all__ = [
     "ManualReviewConflictError",
     "bulk_decide",
@@ -533,7 +503,6 @@ __all__ = [
     "bulk_restore_candidates",
     "cleanup_candidates",
     "cleanup_review_buckets",
-    "clear_review_buckets",
     "save_edits",
     "update_ranks",
     "validate_bulk_discard_bucket",

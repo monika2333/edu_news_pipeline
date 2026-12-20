@@ -459,100 +459,6 @@ def test_update_ranks_empty_orders_skip_adapter_write(monkeypatch) -> None:
     assert adapter.order_update == {}
 
 
-def test_clear_review_buckets_counts_successful_rows_and_preserves_fields(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[dict[str, Any]] = []
-    rows = [
-        {
-            "article_id": "selected-null-type",
-            "status": "discarded",
-            "previous_status": "selected",
-            "rank": None,
-            "report_type": None,
-            "summary": "摘要一",
-            "manual_llm_source": "来源一",
-            "notes": "备注一",
-            "score": 91,
-            "decided_by": "admin-user",
-            "decided_by_user_id": "admin-1",
-        },
-        {
-            "article_id": "backup-wanbao",
-            "status": "discarded",
-            "previous_status": "backup",
-            "rank": None,
-            "report_type": "wanbao",
-            "summary": "摘要二",
-            "manual_llm_source": "来源二",
-            "notes": "备注二",
-            "score": 83,
-            "decided_by": "admin-user",
-            "decided_by_user_id": "admin-1",
-        },
-        {
-            "article_id": "unexpected-previous-status",
-            "status": "discarded",
-            "previous_status": "pending",
-            "rank": None,
-            "report_type": "zongbao",
-            "summary": "摘要三",
-            "manual_llm_source": "来源三",
-            "notes": "备注三",
-            "score": 70,
-            "decided_by": "admin-user",
-            "decided_by_user_id": "admin-1",
-        },
-    ]
-
-    class ClearAdapter:
-        def clear_review_buckets_for_owner_as_user(
-            self,
-            **kwargs: Any,
-        ) -> list[dict[str, Any]]:
-            calls.append(kwargs)
-            return rows
-
-    monkeypatch.setattr(
-        manual_filter_admin_service,
-        "get_adapter",
-        lambda: ClearAdapter(),
-    )
-
-    result = manual_filter_admin_service.clear_review_buckets(
-        owner_user_id="admin-1",
-        actor_username="admin-user",
-        actor_user_id="admin-1",
-        trigger="manual",
-        request_id="request-1",
-    )
-
-    assert result == {
-        "total": 3,
-        "buckets": {
-            "zongbao": {"selected": 1, "backup": 0},
-            "wanbao": {"selected": 0, "backup": 1},
-        },
-    }
-    assert calls == [
-        {
-            "owner_user_id": "admin-1",
-            "actor_username": "admin-user",
-            "actor_user_id": "admin-1",
-            "trigger": "manual",
-            "request_id": "request-1",
-        }
-    ]
-    assert rows[0]["report_type"] is None
-    assert rows[0]["summary"] == "摘要一"
-    assert rows[0]["manual_llm_source"] == "来源一"
-    assert rows[0]["notes"] == "备注一"
-    assert rows[0]["score"] == 91
-    assert all(row["status"] == "discarded" for row in rows)
-    assert all(row["rank"] is None for row in rows)
-    assert all(row["decided_by_user_id"] == "admin-1" for row in rows)
-
-
 class _FakeCleanupReviewNamespace:
     def __init__(self, adapter: "FakeCleanupReviewAdapter") -> None:
         self._adapter = adapter
@@ -736,6 +642,8 @@ def test_cleanup_review_buckets_skips_discard_when_nothing_matched(
         [("", "selected")],
     ],
 )
+
+
 def test_cleanup_review_buckets_rejects_unknown_bucket(
     monkeypatch: pytest.MonkeyPatch,
     buckets: list[tuple[str, str]],
@@ -779,6 +687,8 @@ def test_cleanup_review_buckets_rejects_unknown_bucket(
         ],
     ],
 )
+
+
 def test_cleanup_review_buckets_rejects_bad_bucket_lists(
     monkeypatch: pytest.MonkeyPatch,
     buckets: list[dict[str, str]],
@@ -990,6 +900,8 @@ def test_cleanup_candidates_skips_discard_when_nothing_matched(
         ],
     ],
 )
+
+
 def test_cleanup_candidates_rejects_bad_bucket_lists(
     monkeypatch: pytest.MonkeyPatch,
     buckets: list[dict[str, str]],

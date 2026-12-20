@@ -121,8 +121,9 @@
             </div>
         </div>
         {% else %}
-        {# 汇总审阅（is_admin_review）：无 tab 切换，操作区放跨桶的一键清空
-           与按收录日期的清理旧新闻，与底部工具条上的排序/预览保持物理距离。
+        {# 汇总审阅（is_admin_review）：无 tab 切换，操作区放按收录日期的清理旧新闻，
+           与底部工具条上的排序/预览保持物理距离。「一键清空」已于 2026-12-20 删除
+           （清理旧新闻选一个未来日期即可清空全部，且可撤销），不要加回。
            「只看今天」是低频开关（2026-12-19 用户拍板放这里、默认关、不记忆），
            按新闻入库日期（上海时区）只显示一天的条目，不动任何数据；开启后旁边
            出现日期框（默认今天）可改看其他天。 #}
@@ -133,8 +134,6 @@
                     title="只显示今天入库的新闻，旧条目仍在，再点一次恢复全部">只看今天</button>
                 <input type="date" id="review-today-only-date" class="review-day-filter-date"
                     aria-label="查看哪一天入库的新闻" autocomplete="off" hidden>
-                <button class="btn btn-secondary btn-clear-review-buckets" id="btn-clear-review-buckets"
-                    type="button">一键清空</button>
                 <button class="btn btn-secondary workspace-tab-action" id="btn-open-review-cleanup"
                     type="button">清理旧新闻</button>
             </div>
@@ -574,38 +573,7 @@
     </div>
     {% endif %}
 
-    <!-- Clear Review Buckets Modal -->
     {% if is_admin_review %}
-    <div class="modal" id="clear-review-buckets-modal" role="dialog" aria-modal="true"
-        aria-labelledby="clear-review-buckets-title" aria-hidden="true">
-        <div class="modal-content clear-review-buckets-modal-content">
-            <div class="modal-header">
-                <h3 id="clear-review-buckets-title">一键清空四个桶</h3>
-            </div>
-            <div class="modal-body">
-                <p class="clear-review-buckets-desc">
-                    将把综报/晚报的采纳与备选四个桶中的条目全部置为「放弃」。这不是删除：
-                    摘要与来源的编辑内容都会保留，被清掉的条目可在「全量新闻筛选 → 放弃」页逐条恢复。
-                </p>
-                <ul class="clear-review-buckets-counts">
-                    <li><span>综报采纳</span><span class="bucket-count"
-                        id="clear-count-zongbao-selected">0</span></li>
-                    <li><span>综报备选</span><span class="bucket-count"
-                        id="clear-count-zongbao-backup">0</span></li>
-                    <li><span>晚报采纳</span><span class="bucket-count"
-                        id="clear-count-wanbao-selected">0</span></li>
-                    <li><span>晚报备选</span><span class="bucket-count"
-                        id="clear-count-wanbao-backup">0</span></li>
-                </ul>
-                <p class="clear-review-buckets-total" id="clear-review-buckets-total" aria-live="polite"></p>
-            </div>
-            <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" id="btn-clear-review-cancel">取消</button>
-                <button type="button" class="btn btn-primary" id="btn-clear-review-confirm">确认清空</button>
-            </div>
-        </div>
-    </div>
-
     <!-- Review Cleanup Old News Modal -->
     {# 与全量筛选页的清理弹窗同构，分类行换成四个桶；复用 .cleanup-* 样式，
        两类弹窗分别由 is_admin_review 分支渲染、不会同时出现在同一页面。 #}

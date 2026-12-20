@@ -268,33 +268,9 @@ def fetch_discarded_batches(
     ]
 
 
-def fetch_review_buckets_for_update(
-    cur: psycopg.Cursor,
-    *,
-    owner_user_id: str,
-) -> list[dict[str, Any]]:
-    type_expr = report_type_expr("mr")
-    cur.execute(
-        f"""
-        SELECT
-            mr.article_id,
-            mr.version,
-            mr.status AS previous_status,
-            {type_expr} AS report_type
-        FROM manual_reviews mr
-        WHERE mr.owner_user_id = %s
-          AND mr.status IN (%s, %s)
-        ORDER BY mr.article_id
-        FOR UPDATE OF mr
-        """,
-        (owner_user_id, "selected", "backup"),
-    )
-    return [dict(row) for row in cur.fetchall()]
-
 __all__ = [
     "_manual_review_order_by",
     "enqueue_manual_review",
     "fetch_manual_cluster_sources",
     "fetch_manual_reviews",
-    "fetch_review_buckets_for_update",
 ]

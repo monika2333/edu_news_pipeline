@@ -1315,67 +1315,6 @@ class PostgresAdapter:
                 "updated": result["updated"],
             }
 
-    def clear_review_buckets_for_owner_as_user(
-        self,
-        *,
-        owner_user_id: str,
-        actor_username: str,
-        actor_user_id: str,
-        trigger: str,
-        request_id: Optional[str] = None,
-    ) -> List[Dict[str, Any]]:
-        with self.transaction() as cur:
-            targets = manual_reviews.fetch_review_buckets_for_update(
-                cur,
-                owner_user_id=owner_user_id,
-            )
-            updates = [
-                {
-                    "article_id": str(row["article_id"]),
-                    "status": "discarded",
-                    "rank": None,
-                }
-                for row in targets
-            ]
-            expected_versions = {
-                str(row["article_id"]): int(row["version"])
-                for row in targets
-            }
-            before, after = (
-                manual_reviews.update_manual_review_statuses_with_versions(
-                    cur,
-                    updates,
-                    owner_user_id=owner_user_id,
-                    actor_username=actor_username,
-                    actor_user_id=actor_user_id,
-                    expected_versions=expected_versions,
-                    require_versions=True,
-                    report_type=None,
-                )
-            )
-            if after:
-                audit.insert_review_event(
-                    cur,
-                    actor_user_id=actor_user_id,
-                    action="manual_review.clear_buckets",
-                    target_type="manual_review_batch",
-                    target_id=owner_user_id,
-                    before_data={"items": before},
-                    after_data={"items": after, "trigger": trigger},
-                    request_id=request_id,
-                )
-            previous_statuses = {
-                str(row["article_id"]): str(row["previous_status"])
-                for row in targets
-            }
-            return [
-                {
-                    **row,
-                    "previous_status": previous_statuses[str(row["article_id"])],
-                }
-                for row in after
-            ]
-
     def cleanup_review_buckets_before_date_as_user(
         self,
         *,

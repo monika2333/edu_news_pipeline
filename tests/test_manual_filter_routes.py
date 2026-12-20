@@ -474,6 +474,8 @@ def _duty_editor_user() -> ConsoleUser:
         ),
     ],
 )
+
+
 def test_manual_filter_writes_reject_duty_editor(
     path: str,
     payload: dict[str, Any],
@@ -493,18 +495,6 @@ def test_archive_endpoint_is_gone() -> None:
     response = TestClient(app).post("/api/manual_filter/archive", json={})
 
     assert response.status_code in (404, 405)
-
-
-def test_clear_review_buckets_rejects_duty_editor() -> None:
-    app = create_app()
-    app.dependency_overrides[require_console_user] = _duty_editor_user
-
-    response = TestClient(app).post(
-        "/api/manual_filter/clear-review-buckets",
-        json={"scope": "all"},
-    )
-
-    assert response.status_code == 403
 
 
 @pytest.mark.parametrize("method", ["basic", "bearer"])
@@ -538,111 +528,6 @@ def test_manual_filter_router_group_rejects_duty_editor_reads(
     response = TestClient(app).post("/api/manual_filter/trigger_clustering")
 
     assert response.status_code == 403
-
-
-def test_clear_review_buckets_route_itself_requires_admin_role(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from src.console import manual_filter_admin_service, manual_filter_routes
-
-    called = False
-
-    def clear_review_buckets(**kwargs: Any) -> dict[str, Any]:
-        del kwargs
-        nonlocal called
-        called = True
-        return {
-            "total": 0,
-            "buckets": {
-                "zongbao": {"selected": 0, "backup": 0},
-                "wanbao": {"selected": 0, "backup": 0},
-            },
-        }
-
-    monkeypatch.setattr(
-        manual_filter_admin_service,
-        "clear_review_buckets",
-        clear_review_buckets,
-    )
-    app = FastAPI()
-    app.include_router(manual_filter_routes.router)
-    app.dependency_overrides[require_console_user] = _duty_editor_user
-
-    response = TestClient(app).post(
-        "/api/manual_filter/clear-review-buckets",
-        json={"scope": "all"},
-    )
-
-    assert response.status_code == 403
-    assert called is False
-
-
-def test_clear_review_buckets_requires_explicit_all_scope() -> None:
-    app = create_app()
-    app.dependency_overrides[require_console_user] = _anonymous_console_user
-    client = TestClient(app)
-
-    empty = client.post("/api/manual_filter/clear-review-buckets", json={})
-    invalid = client.post(
-        "/api/manual_filter/clear-review-buckets",
-        json={"scope": "current"},
-    )
-    extra = client.post(
-        "/api/manual_filter/clear-review-buckets",
-        json={"scope": "all", "confirm": True},
-    )
-
-    assert empty.status_code == 422
-    assert invalid.status_code == 422
-    assert extra.status_code == 422
-
-
-def test_clear_review_buckets_returns_counts_and_authenticated_actor(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from src.console import manual_filter_admin_service
-
-    captured: dict[str, Any] = {}
-    expected = {
-        "total": 12,
-        "buckets": {
-            "zongbao": {"selected": 5, "backup": 3},
-            "wanbao": {"selected": 4, "backup": 0},
-        },
-    }
-
-    def clear_review_buckets(**kwargs: Any) -> dict[str, Any]:
-        captured.update(kwargs)
-        return expected
-
-    monkeypatch.setattr(
-        manual_filter_admin_service,
-        "clear_review_buckets",
-        clear_review_buckets,
-    )
-    app = create_app()
-    app.dependency_overrides[require_console_user] = lambda: ConsoleUser(
-        method="test",
-        user_id="admin-1",
-        username="admin-user",
-        role="admin",
-    )
-
-    response = TestClient(app).post(
-        "/api/manual_filter/clear-review-buckets",
-        json={"scope": "all"},
-        headers={"X-Request-ID": "request-1"},
-    )
-
-    assert response.status_code == 200
-    assert response.json() == expected
-    assert captured == {
-        "owner_user_id": "admin-1",
-        "actor_username": "admin-user",
-        "actor_user_id": "admin-1",
-        "trigger": "manual",
-        "request_id": "request-1",
-    }
 
 
 def test_decide_uses_authenticated_user_instead_of_forged_actor(monkeypatch) -> None:
@@ -1299,6 +1184,8 @@ def test_score_feedback_api_rejects_invalid_payload() -> None:
         ("timeout", 504),
     ],
 )
+
+
 def test_duplicate_check_api_maps_errors(
     error_type: str,
     status_code: int,
@@ -1382,6 +1269,8 @@ def test_discarded_api_forwards_discard_filters_to_adapter(monkeypatch) -> None:
         {"batch_decided_at": "2026-10-07T14:32:05"},
     ],
 )
+
+
 def test_discarded_api_rejects_invalid_discard_filters(
     monkeypatch, params: Dict[str, str]
 ) -> None:
@@ -1480,6 +1369,8 @@ def test_bulk_restore_apply_restores_matching_discarded_rows(monkeypatch) -> Non
         {"batch_decided_at": "2026-10-07T14:32:05"},
     ],
 )
+
+
 def test_bulk_restore_rejects_invalid_filters(monkeypatch, payload: Dict[str, Any]) -> None:
     adapter = FakeManualFilterAdapter([])
     monkeypatch.setattr(manual_filter_admin_service, "get_adapter", lambda: adapter)

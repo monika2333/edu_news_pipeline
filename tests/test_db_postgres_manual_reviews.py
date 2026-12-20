@@ -156,6 +156,8 @@ def test_enqueue_manual_review_requires_completed_external_score() -> None:
         },
     ],
 )
+
+
 def test_enqueue_manual_review_rejects_missing_or_unscored_article(
     article: Optional[dict[str, Any]],
 ) -> None:
@@ -165,25 +167,6 @@ def test_enqueue_manual_review_rejects_missing_or_unscored_article(
         db_postgres_manual_reviews.enqueue_manual_review(cur, "article-1")
 
     assert len(cur.queries) == 1
-
-
-def test_fetch_review_buckets_for_update_locks_all_review_rows() -> None:
-    cur = FakeFetchCursor()
-
-    rows = db_postgres_manual_reviews.fetch_review_buckets_for_update(
-        cur,
-        owner_user_id="admin-1",
-    )
-
-    assert rows == []
-    assert len(cur.queries) == 1
-    query = cur.queries[0]
-    assert "mr.status IN (%s, %s)" in query
-    assert "mr.status AS previous_status" in query
-    assert "COALESCE(mr.report_type, 'zongbao') AS report_type" in query
-    assert "FOR UPDATE OF mr" in query
-    assert "ready_for_export" not in query
-    assert cur.params[0] == ("admin-1", "selected", "backup")
 
 
 def test_fetch_review_bucket_before_date_scopes_owner_bucket_and_local_date() -> None:

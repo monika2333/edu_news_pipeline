@@ -112,14 +112,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         elements.reviewTodayOnlyBtn.addEventListener('click', toggleReviewTodayOnly);
         elements.reviewTodayOnlyDate?.addEventListener('change', handleReviewTodayOnlyDateChange);
     }
-    const btnClearReviewBuckets = document.getElementById('btn-clear-review-buckets');
-    if (btnClearReviewBuckets) {
-        btnClearReviewBuckets.addEventListener('click', handleClearReviewBuckets);
-    }
-    if (elements.clearReviewBucketsModal) {
-        elements.clearReviewBucketsCancelBtn?.addEventListener('click', closeClearReviewBucketsModal);
-        elements.clearReviewBucketsConfirmBtn?.addEventListener('click', confirmClearReviewBuckets);
-    }
     if (elements.reviewCleanupModal) {
         document.getElementById('btn-open-review-cleanup')?.addEventListener('click', openReviewCleanupModal);
         elements.reviewCleanupCancelBtn?.addEventListener('click', closeReviewCleanupModal);

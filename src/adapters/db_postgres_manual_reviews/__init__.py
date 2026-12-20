@@ -52,7 +52,6 @@ from src.adapters.db_postgres_manual_reviews._queries import (
     fetch_discarded_batches,
     fetch_manual_cluster_sources,
     fetch_manual_reviews,
-    fetch_review_buckets_for_update,
 )
 from src.adapters.db_postgres_manual_reviews._versions import (
     allocate_manual_review_decision_ranks,
@@ -365,7 +364,6 @@ __all__ = [
     "fetch_manual_clusters",
     "fetch_manual_candidates_before_date_for_update",
     "fetch_news_summary_categories",
-    "fetch_review_buckets_for_update",
     "fetch_manual_cluster_sources",
     "fetch_manual_reviews",
     "fetch_manual_review_rows",

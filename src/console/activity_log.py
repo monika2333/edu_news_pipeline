@@ -183,7 +183,6 @@ _ACTIONS: list[tuple[str, re.Pattern[str], Callable[[dict[str, Any], re.Match[st
     ("POST", r"/api/manual_filter/order", _text("调整排序")),
     ("POST", r"/api/manual_filter/bulk-discard", _bulk_discard),
     ("POST", r"/api/manual_filter/bulk-restore", _bulk_restore),
-    ("POST", r"/api/manual_filter/clear-review-buckets", _text("清空审阅栏")),
     ("POST", r"/api/manual_filter/cleanup-candidates", _cleanup_candidates),
     ("POST", r"/api/manual_filter/cleanup-review-buckets", _cleanup_review),
     ("POST", r"/api/manual_filter/duplicate-check", _text("查重复")),

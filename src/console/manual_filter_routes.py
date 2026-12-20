@@ -99,12 +99,6 @@ class BulkRestoreRequest(BaseModel):
     dry_run: bool = True
 
 
-class ClearReviewBucketsRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    scope: Literal["all"]
-
-
 class CleanupCandidatesBucket(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -469,25 +463,6 @@ def bulk_restore_api(
             dry_run=req.dry_run,
             request_id=request_id,
             **discard_filters,
-        )
-    except (ValueError, RuntimeError) as exc:
-        _raise_manual_write_http_error(exc)
-
-
-@router.post("/clear-review-buckets")
-def clear_review_buckets_api(
-    req: ClearReviewBucketsRequest,
-    user: ConsoleUser = Depends(require_admin_workspace_user),
-    request_id: Optional[str] = Header(default=None, alias="X-Request-ID"),
-) -> Dict[str, Any]:
-    del req
-    try:
-        return manual_filter_admin_service.clear_review_buckets(
-            owner_user_id=str(user.user_id),
-            actor_username=user.username,
-            actor_user_id=str(user.user_id),
-            trigger="manual",
-            request_id=request_id,
         )
     except (ValueError, RuntimeError) as exc:
         _raise_manual_write_http_error(exc)

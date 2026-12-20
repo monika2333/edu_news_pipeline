@@ -124,16 +124,21 @@
         {# 汇总审阅（is_admin_review）：无 tab 切换，操作区放按收录日期的清理旧新闻，
            与底部工具条上的排序/预览保持物理距离。「一键清空」已于 2026-12-20 删除
            （清理旧新闻选一个未来日期即可清空全部，且可撤销），不要加回。
-           「只看今天」是低频开关（2026-12-19 用户拍板放这里、默认关、不记忆），
-           按新闻入库日期（上海时区）只显示一天的条目，不动任何数据；开启后旁边
-           出现日期框（默认今天）可改看其他天。 #}
+           「入库日期」是低频筛选（2026-12-20 用户拍板为下拉框：全部/今天/昨天/指定日期…，
+           默认全部、不记忆），按新闻入库日期（上海时区）只显示一天的条目，不动任何数据。 #}
         <div class="workspace-tabs-row">
             <div class="workspace-tab-actions">
-                <button class="btn btn-secondary workspace-tab-action" id="btn-review-today-only"
-                    type="button" aria-pressed="false"
-                    title="只显示今天入库的新闻，旧条目仍在，再点一次恢复全部">只看今天</button>
-                <input type="date" id="review-today-only-date" class="review-day-filter-date"
-                    aria-label="查看哪一天入库的新闻" autocomplete="off" hidden>
+                <label class="review-day-filter" for="review-day-filter-select">
+                    <span class="review-day-filter-label">入库日期</span>
+                    <select id="review-day-filter-select" class="review-day-filter-select">
+                        <option value="all" selected>全部</option>
+                        <option value="today">今天</option>
+                        <option value="yesterday">昨天</option>
+                        <option value="custom">指定日期…</option>
+                    </select>
+                </label>
+                <input type="date" id="review-day-filter-date" class="review-day-filter-date"
+                    aria-label="指定入库日期" autocomplete="off" hidden>
                 <button class="btn btn-secondary workspace-tab-action" id="btn-open-review-cleanup"
                     type="button">清理旧新闻</button>
             </div>
@@ -274,6 +279,13 @@
                         data-view="backup">晚报备选</button>
                 </div>
                 <div class="filter-content review-main">
+                    {% if is_admin_review %}
+                    <div class="review-day-filter-hint" id="review-day-filter-hint" role="status" hidden>
+                        <span id="review-day-filter-hint-text"></span>
+                        <button type="button" class="review-day-filter-clear"
+                            id="review-day-filter-clear">显示全部</button>
+                    </div>
+                    {% endif %}
                     <div id="review-list">
                         <!-- Grid will be injected here -->
                     </div>

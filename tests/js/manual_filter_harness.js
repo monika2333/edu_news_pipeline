@@ -384,7 +384,7 @@ class FakeWorkspaceServer {
         if (pathname.endsWith('/review')) {
             const decision = url.searchParams.get('decision');
             const reportType = url.searchParams.get('report_type') || 'zongbao';
-            // created_on：汇总审阅「只看今天」按入库日期过滤；假条目用 created_date 模拟
+            // created_on：汇总审阅「入库日期」筛选按入库日期过滤；假条目用 created_date 模拟
             const createdOn = url.searchParams.get('created_on');
             const items = this.reviewItems.filter(
                 (item) => (item.status || 'selected') === decision

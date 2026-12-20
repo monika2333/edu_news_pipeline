@@ -234,14 +234,17 @@ function updateReviewRailCounts() {
         const rt = btn.dataset.reportType === 'wanbao' ? 'wanbao' : 'zongbao';
         const view = btn.dataset.view === 'backup' ? 'backup' : 'selected';
         const count = (state.reviewCounts[rt] && state.reviewCounts[rt][view]) || 0;
-        // 「只看今天」时当前报别的列表只装着所选那天的子集，计数写成「当天 / 全部」
-        if (state.reviewTodayOnly && rt === state.reviewReportType && state.reviewData) {
-            const todayCount = (state.reviewData[view] || []).length;
-            btn.textContent = `${baseLabel} (当天 ${todayCount} / ${count})`;
+        // 按入库日期筛选时当前报别的列表只装着那一天的子集，计数写成「显示 / 全部」
+        if (state.reviewCreatedOn && rt === state.reviewReportType && state.reviewData) {
+            const shown = (state.reviewData[view] || []).length;
+            btn.textContent = `${baseLabel} (${shown} / ${count})`;
         } else {
             btn.textContent = `${baseLabel} (${count})`;
         }
     });
+    if (typeof syncReviewDayFilterHint === 'function') {
+        syncReviewDayFilterHint();
+    }
     if (typeof updateDuplicateReviewJobUI === 'function') {
         updateDuplicateReviewJobUI();
     }

@@ -108,9 +108,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (btnPreview) {
         btnPreview.addEventListener('click', handlePreviewCopy);
     }
-    if (elements.reviewTodayOnlyBtn) {
-        elements.reviewTodayOnlyBtn.addEventListener('click', toggleReviewTodayOnly);
-        elements.reviewTodayOnlyDate?.addEventListener('change', handleReviewTodayOnlyDateChange);
+    if (elements.reviewDayFilterSelect) {
+        elements.reviewDayFilterSelect.addEventListener('change', handleReviewDayFilterSelectChange);
+        elements.reviewDayFilterDate?.addEventListener('change', handleReviewDayFilterDateChange);
+        elements.reviewDayFilterClear?.addEventListener('click', () => applyReviewDayFilter('all'));
     }
     if (elements.reviewCleanupModal) {
         document.getElementById('btn-open-review-cleanup')?.addEventListener('click', openReviewCleanupModal);

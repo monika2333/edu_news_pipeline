@@ -48,10 +48,11 @@ let state = {
     latestIngestedAt: null,
     reviewView: 'selected',
     reviewReportType: 'zongbao',
-    // 汇总审阅「只看今天」：默认关、不写 localStorage，刷新即恢复显示全部
-    reviewTodayOnly: false,
-    // 开启时查看的入库日期（YYYY-MM-DD），默认今天，可在日期框改看其他天
-    reviewTodayOnlyDate: '',
+    // 汇总审阅「入库日期」筛选：'all' / 'today' / 'yesterday' / 'custom'，
+    // 默认全部、不写 localStorage；reviewCreatedOn 是实际生效的日期（YYYY-MM-DD，空 = 不筛）
+    reviewDayFilter: 'all',
+    reviewCustomDate: '',
+    reviewCreatedOn: '',
     filterAssignReportType: readStoredAssignReportType(),
     // 值班工作区不渲染该开关，恒为 'all'，避免同浏览器管理员会话的存储值泄漏到值班请求
     filterDutyScope: IS_DUTY_WORKSPACE ? 'all' : readStoredFilterDutyScope(),
@@ -120,8 +121,11 @@ const elements = {
     discardExitAllBtn: document.getElementById('btn-discard-exit-all'),
     discardBulkTarget: document.getElementById('discard-bulk-target'),
     sortToggleBtn: document.getElementById('btn-toggle-sort'),
-    reviewTodayOnlyBtn: document.getElementById('btn-review-today-only'),
-    reviewTodayOnlyDate: document.getElementById('review-today-only-date'),
+    reviewDayFilterSelect: document.getElementById('review-day-filter-select'),
+    reviewDayFilterDate: document.getElementById('review-day-filter-date'),
+    reviewDayFilterHint: document.getElementById('review-day-filter-hint'),
+    reviewDayFilterHintText: document.getElementById('review-day-filter-hint-text'),
+    reviewDayFilterClear: document.getElementById('review-day-filter-clear'),
     reportTypeButtons: document.querySelectorAll('.report-type-btn'),
     reportTypeTab: document.getElementById('report-type-tab'),
     reportTypeTabText: document.getElementById('report-type-tab-text'),

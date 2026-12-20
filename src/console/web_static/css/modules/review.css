@@ -1066,7 +1066,17 @@ body.duplicate-review-open .search-drawer-toggle {
     color: var(--text-secondary);
 }
 
-/* 汇总审阅「只看今天」开启后出现的日期框：与顶部按钮同高的紧凑日期输入 */
+/* 汇总审阅顶部「入库日期」筛选：标签 + 原生下拉，选「指定日期…」才出现日期框 */
+.review-day-filter {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-secondary);
+    font-size: 0.92rem;
+    white-space: nowrap;
+}
+
+.review-day-filter-select,
 .review-day-filter-date {
     min-height: 36px;
     padding: 6px 8px;
@@ -1082,8 +1092,38 @@ body.duplicate-review-open .search-drawer-toggle {
     display: none;
 }
 
+.review-day-filter-select:focus,
 .review-day-filter-date:focus {
     outline: none;
     border-color: var(--primary-color);
     box-shadow: 0 0 0 3px var(--shadow-focus-soft);
+}
+
+/* 筛选生效时列表上方的提示行：说明只显示哪天，并给出「显示全部」 */
+.review-day-filter-hint {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0 0 12px;
+    padding: 8px 12px;
+    border: 1px solid var(--primary-color);
+    border-radius: 8px;
+    background: var(--primary-tint);
+    color: var(--text-primary);
+    font-size: 0.92rem;
+}
+
+.review-day-filter-hint[hidden] {
+    display: none;
+}
+
+.review-day-filter-clear {
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--primary-color);
+    font: inherit;
+    cursor: pointer;
+    text-decoration: underline;
 }

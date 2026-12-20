@@ -42,15 +42,15 @@ function applySortModeState() {
     if (toggleBtn) {
         toggleBtn.classList.toggle('active', isSortMode);
         toggleBtn.innerHTML = `<span class="icon">⇅</span> ${isSortMode ? '退出排序' : '排序模式'}`;
-        // 「只看今天」时只拿到当天子集，保存排序会打乱与隐藏条目的相对顺序
-        const todayOnly = Boolean(state.reviewTodayOnly);
-        toggleBtn.disabled = todayOnly && !isSortMode;
-        toggleBtn.title = todayOnly && !isSortMode ? '「只看今天」开启时不能排序' : '';
+        // 按入库日期筛选时只拿到一天的子集，保存排序会打乱与隐藏条目的相对顺序
+        const dayFiltered = Boolean(state.reviewCreatedOn);
+        toggleBtn.disabled = dayFiltered && !isSortMode;
+        toggleBtn.title = dayFiltered && !isSortMode ? '按入库日期筛选时不能排序，先选「全部」' : '';
     }
 }
 
 function toggleSortMode() {
-    if (!isSortMode && state.reviewTodayOnly) return;
+    if (!isSortMode && state.reviewCreatedOn) return;
     isSortMode = !isSortMode;
     renderReviewView();
 }

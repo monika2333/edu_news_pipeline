@@ -12,39 +12,89 @@ function reviewShanghaiToday() {
     }).format(new Date());
 }
 
-function syncReviewTodayOnlyButton() {
-    const btn = elements.reviewTodayOnlyBtn;
-    if (!btn) return;
-    btn.classList.toggle('active', Boolean(state.reviewTodayOnly));
-    btn.setAttribute('aria-pressed', state.reviewTodayOnly ? 'true' : 'false');
-    const dateInput = elements.reviewTodayOnlyDate;
-    if (dateInput) {
-        dateInput.hidden = !state.reviewTodayOnly;
-        dateInput.max = reviewShanghaiToday();
-        dateInput.value = state.reviewTodayOnly ? state.reviewTodayOnlyDate : '';
+function reviewShiftDate(isoDate, days) {
+    const base = new Date(`${isoDate}T00:00:00Z`);
+    base.setUTCDate(base.getUTCDate() + days);
+    return base.toISOString().slice(0, 10);
+}
+
+function isReviewIsoDate(value) {
+    return /^\d{4}-\d{2}-\d{2}$/.test(value || '');
+}
+
+// 下拉选项 → 实际生效的入库日期；「今天」「昨天」每次取数时现算，跨零点也不会过期
+function resolveReviewCreatedOn() {
+    const today = reviewShanghaiToday();
+    switch (state.reviewDayFilter) {
+        case 'today': return today;
+        case 'yesterday': return reviewShiftDate(today, -1);
+        case 'custom': return isReviewIsoDate(state.reviewCustomDate) ? state.reviewCustomDate : '';
+        default: return '';
     }
 }
 
-// 日期框改看其他天；清空或非法时回到今天
-async function handleReviewTodayOnlyDateChange() {
-    if (!state.reviewTodayOnly || !elements.reviewTodayOnlyDate) return;
-    const value = elements.reviewTodayOnlyDate.value;
-    state.reviewTodayOnlyDate = /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : reviewShanghaiToday();
-    syncReviewTodayOnlyButton();
-    await loadReviewData();
+function formatReviewDayLabel(isoDate) {
+    const today = reviewShanghaiToday();
+    if (isoDate === today) return '今天';
+    if (isoDate === reviewShiftDate(today, -1)) return '昨天';
+    return isoDate.slice(0, 4) === today.slice(0, 4) ? isoDate.slice(5) : isoDate;
 }
 
-// 「只看今天」只改变列表取数范围（服务端按入库日期过滤），不写任何数据。
-// 开启时排序模式不可用：/order 按传入顺序重写 rank，只传当天子集会打乱
-// 与被隐藏条目的相对顺序。
-async function toggleReviewTodayOnly() {
-    state.reviewTodayOnly = !state.reviewTodayOnly;
-    state.reviewTodayOnlyDate = state.reviewTodayOnly ? reviewShanghaiToday() : '';
-    if (state.reviewTodayOnly && typeof isSortMode !== 'undefined' && isSortMode) {
+function syncReviewDayFilterControls() {
+    const select = elements.reviewDayFilterSelect;
+    if (select) select.value = state.reviewDayFilter;
+    const dateInput = elements.reviewDayFilterDate;
+    if (dateInput) {
+        dateInput.hidden = state.reviewDayFilter !== 'custom';
+        dateInput.max = reviewShanghaiToday();
+        dateInput.value = state.reviewDayFilter === 'custom' ? state.reviewCustomDate : '';
+    }
+    syncReviewDayFilterHint();
+}
+
+// 列表上方的提示行：筛选生效时说明只显示哪天、本栏总数，并提供「显示全部」
+function syncReviewDayFilterHint() {
+    const hint = elements.reviewDayFilterHint;
+    if (!hint) return;
+    const day = state.reviewCreatedOn;
+    hint.hidden = !day;
+    if (!day || !elements.reviewDayFilterHintText) return;
+    const view = state.reviewView === 'backup' ? 'backup' : 'selected';
+    const rt = state.reviewReportType === 'wanbao' ? 'wanbao' : 'zongbao';
+    const shown = ((state.reviewData && state.reviewData[view]) || []).length;
+    const total = (state.reviewCounts && state.reviewCounts[rt] && state.reviewCounts[rt][view]) || 0;
+    elements.reviewDayFilterHintText.textContent =
+        `只显示${formatReviewDayLabel(day)}（${day}）入库的新闻：本栏共 ${total} 条，显示 ${shown} 条`;
+}
+
+async function applyReviewDayFilter(value) {
+    const allowed = ['all', 'today', 'yesterday', 'custom'];
+    state.reviewDayFilter = allowed.includes(value) ? value : 'all';
+    if (state.reviewDayFilter === 'custom' && !isReviewIsoDate(state.reviewCustomDate)) {
+        // 切到「指定日期」先沿用当前生效的那天（没有就是今天），之后在日期框里改
+        state.reviewCustomDate = state.reviewCreatedOn || reviewShanghaiToday();
+    }
+    state.reviewCreatedOn = resolveReviewCreatedOn();
+    // 筛选时排序模式不可用：/order 按传入顺序重写 rank，只传一天的子集会打乱
+    // 与被隐藏条目的相对顺序
+    if (state.reviewCreatedOn && typeof isSortMode !== 'undefined' && isSortMode) {
         isSortMode = false;
     }
-    syncReviewTodayOnlyButton();
+    syncReviewDayFilterControls();
     await loadReviewData();
+}
+
+function handleReviewDayFilterSelectChange() {
+    if (!elements.reviewDayFilterSelect) return;
+    applyReviewDayFilter(elements.reviewDayFilterSelect.value);
+}
+
+function handleReviewDayFilterDateChange() {
+    if (!elements.reviewDayFilterDate) return;
+    const value = elements.reviewDayFilterDate.value;
+    if (!isReviewIsoDate(value)) return;
+    state.reviewCustomDate = value;
+    applyReviewDayFilter('custom');
 }
 
 async function loadReviewData() {
@@ -68,10 +118,12 @@ async function loadReviewData() {
             report_type: state.reviewReportType,
             _t: now
         });
-        if (state.reviewTodayOnly) {
-            const day = state.reviewTodayOnlyDate || reviewShanghaiToday();
-            paramsSelected.set('created_on', day);
-            paramsBackup.set('created_on', day);
+        if (state.reviewDayFilter !== 'all') {
+            state.reviewCreatedOn = resolveReviewCreatedOn();
+        }
+        if (state.reviewCreatedOn) {
+            paramsSelected.set('created_on', state.reviewCreatedOn);
+            paramsBackup.set('created_on', state.reviewCreatedOn);
         }
 
         const [selRes, bakRes] = await Promise.all([

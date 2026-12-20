@@ -1,4 +1,4 @@
-"""汇总审阅「只看今天」：/review 的 created_on 参数按新闻入库日期过滤。"""
+"""汇总审阅「入库日期」筛选：/review 的 created_on 参数按新闻入库日期过滤。"""
 
 from __future__ import annotations
 

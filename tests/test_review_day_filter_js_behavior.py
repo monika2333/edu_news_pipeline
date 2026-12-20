@@ -1,4 +1,4 @@
-"""汇总审阅页「只看今天」浏览器端行为测试（jsdom）的 pytest 入口。
+"""汇总审阅页「入库日期」筛选浏览器端行为测试（jsdom）的 pytest 入口。
 
 页面经真实路由渲染（模板改动会被一并覆盖）；渲染时把
 ``web_routes.get_adapter`` 替换为假 adapter，避免渲染路径依赖真实数据库。
@@ -68,7 +68,7 @@ def _node_or_skip() -> str:
     pytest.skip(reason)
 
 
-def test_review_today_only_behaviour(tmp_path: Path) -> None:
+def test_review_day_filter_behaviour(tmp_path: Path) -> None:
     node = _node_or_skip()
     page_html = tmp_path / "review.html"
     page_html.write_text(_render_review_page(), encoding="utf-8")
@@ -83,7 +83,7 @@ def test_review_today_only_behaviour(tmp_path: Path) -> None:
             node,
             "--test",
             "--test-reporter=spec",
-            str(JS_TEST_DIR / "review_today_only_flow.test.js"),
+            str(JS_TEST_DIR / "review_day_filter_flow.test.js"),
         ],
         cwd=JS_TEST_DIR,
         env=env,

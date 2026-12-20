@@ -1117,3 +1117,25 @@ body.duplicate-review-open .search-drawer-toggle {
     line-height: 1.6;
     color: var(--text-secondary);
 }
+
+/* 汇总审阅「只看今天」开启后出现的日期框：与顶部按钮同高的紧凑日期输入 */
+.review-day-filter-date {
+    min-height: 36px;
+    padding: 6px 8px;
+    box-sizing: border-box;
+    border: 1px solid var(--border-color);
+    border-radius: 8px;
+    background: var(--surface-input);
+    color: var(--text-primary);
+    font: inherit;
+}
+
+.review-day-filter-date[hidden] {
+    display: none;
+}
+
+.review-day-filter-date:focus {
+    outline: none;
+    border-color: var(--primary-color);
+    box-shadow: 0 0 0 3px var(--shadow-focus-soft);
+}

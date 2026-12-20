@@ -17,6 +17,21 @@ function syncReviewTodayOnlyButton() {
     if (!btn) return;
     btn.classList.toggle('active', Boolean(state.reviewTodayOnly));
     btn.setAttribute('aria-pressed', state.reviewTodayOnly ? 'true' : 'false');
+    const dateInput = elements.reviewTodayOnlyDate;
+    if (dateInput) {
+        dateInput.hidden = !state.reviewTodayOnly;
+        dateInput.max = reviewShanghaiToday();
+        dateInput.value = state.reviewTodayOnly ? state.reviewTodayOnlyDate : '';
+    }
+}
+
+// 日期框改看其他天；清空或非法时回到今天
+async function handleReviewTodayOnlyDateChange() {
+    if (!state.reviewTodayOnly || !elements.reviewTodayOnlyDate) return;
+    const value = elements.reviewTodayOnlyDate.value;
+    state.reviewTodayOnlyDate = /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : reviewShanghaiToday();
+    syncReviewTodayOnlyButton();
+    await loadReviewData();
 }
 
 // 「只看今天」只改变列表取数范围（服务端按入库日期过滤），不写任何数据。
@@ -24,6 +39,7 @@ function syncReviewTodayOnlyButton() {
 // 与被隐藏条目的相对顺序。
 async function toggleReviewTodayOnly() {
     state.reviewTodayOnly = !state.reviewTodayOnly;
+    state.reviewTodayOnlyDate = state.reviewTodayOnly ? reviewShanghaiToday() : '';
     if (state.reviewTodayOnly && typeof isSortMode !== 'undefined' && isSortMode) {
         isSortMode = false;
     }
@@ -53,9 +69,9 @@ async function loadReviewData() {
             _t: now
         });
         if (state.reviewTodayOnly) {
-            const today = reviewShanghaiToday();
-            paramsSelected.set('created_on', today);
-            paramsBackup.set('created_on', today);
+            const day = state.reviewTodayOnlyDate || reviewShanghaiToday();
+            paramsSelected.set('created_on', day);
+            paramsBackup.set('created_on', day);
         }
 
         const [selRes, bakRes] = await Promise.all([

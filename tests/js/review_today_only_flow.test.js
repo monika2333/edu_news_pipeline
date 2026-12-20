@@ -6,7 +6,8 @@
 // 2. 点开后两个桶的 /review 请求都带 created_on=上海时区今天，列表只剩当天条目，
 //    按钮 aria-pressed=true，当前报别的计数写成「今天 N / 全部」；
 // 3. 开启时排序模式按钮禁用；再点一次关闭后恢复全部条目、排序按钮可用；
-// 4. 不写 localStorage（默认关、不记忆）。
+// 4. 不写 localStorage（默认关、不记忆）；
+// 5. 开启后出现日期框（默认今天），改日期后按所选日期重新取数，关闭后日期框隐藏。
 'use strict';
 
 const test = require('node:test');
@@ -85,7 +86,19 @@ test('只看今天：默认关，开启后按上海今天取数，关闭后恢�
         assert.ok(document.getElementById('btn-toggle-sort').disabled, '只看今天时排序模式应禁用');
         const railText = [...document.querySelectorAll('[data-view="backup"][data-report-type="zongbao"]')]
             .map((el) => el.textContent).join(' ');
-        assert.match(railText, /今天 1 \//);
+        assert.match(railText, /当天 1 \//);
+        const dateInput = document.getElementById('review-today-only-date');
+        assert.equal(dateInput.hidden, false, '开启后应出现日期框');
+        assert.equal(dateInput.value, today);
+
+        const beforeDate = server.requests('review-list').length;
+        dateInput.value = '2025-01-01';
+        page.fireChange(dateInput);
+        assert.ok(await waitFor(() => server.requests('review-list').length >= beforeDate + 2
+            && server.inflight === 0));
+        server.requests('review-list').slice(beforeDate)
+            .forEach((entry) => assert.equal(entry.search.created_on, '2025-01-01'));
+        assert.deepEqual(reviewCardIds(page), ['o1']);
 
         const again = server.requests('review-list').length;
         btn.click();
@@ -95,6 +108,7 @@ test('只看今天：默认关，开启后按上海今天取数，关闭后恢�
             .forEach((entry) => assert.equal(entry.search.created_on, undefined));
         assert.deepEqual(reviewCardIds(page).sort(), ['o1', 't1']);
         assert.equal(btn.getAttribute('aria-pressed'), 'false');
+        assert.equal(document.getElementById('review-today-only-date').hidden, true);
         assert.equal(document.getElementById('btn-toggle-sort').disabled, false);
         const stored = Object.keys(page.window.localStorage).filter((key) => /today/i.test(key));
         assert.deepEqual(stored, [], '不应记忆开关状态');

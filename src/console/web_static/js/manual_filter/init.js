@@ -110,6 +110,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     if (elements.reviewTodayOnlyBtn) {
         elements.reviewTodayOnlyBtn.addEventListener('click', toggleReviewTodayOnly);
+        elements.reviewTodayOnlyDate?.addEventListener('change', handleReviewTodayOnlyDateChange);
     }
     const btnClearReviewBuckets = document.getElementById('btn-clear-review-buckets');
     if (btnClearReviewBuckets) {

@@ -234,10 +234,10 @@ function updateReviewRailCounts() {
         const rt = btn.dataset.reportType === 'wanbao' ? 'wanbao' : 'zongbao';
         const view = btn.dataset.view === 'backup' ? 'backup' : 'selected';
         const count = (state.reviewCounts[rt] && state.reviewCounts[rt][view]) || 0;
-        // 「只看今天」时当前报别的列表只装着当天子集，计数写成「今天 / 全部」
+        // 「只看今天」时当前报别的列表只装着所选那天的子集，计数写成「当天 / 全部」
         if (state.reviewTodayOnly && rt === state.reviewReportType && state.reviewData) {
             const todayCount = (state.reviewData[view] || []).length;
-            btn.textContent = `${baseLabel} (今天 ${todayCount} / ${count})`;
+            btn.textContent = `${baseLabel} (当天 ${todayCount} / ${count})`;
         } else {
             btn.textContent = `${baseLabel} (${count})`;
         }

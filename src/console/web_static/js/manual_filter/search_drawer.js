@@ -18,6 +18,9 @@ const SEARCH_TAB_DEFAULT = 'archive';
 let searchState = {
     cursor: null,
     nextCursor: null,
+    // 后端是游标分页、只给下一页游标；这里按顺序记下已翻过各页的游标
+    // （第一页为 null），「上一页」据此回退。新一轮检索必须一并清空。
+    previousCursors: [],
     // null = 使用后端默认窗口；从空态「扩大时间范围重搜」后显式带上
     lookbackDays: null
 };
@@ -128,6 +131,7 @@ function setupSearchDrawer() {
     function startNewSearch() {
         searchState.cursor = null;
         searchState.nextCursor = null;
+        searchState.previousCursors = [];
         searchState.lookbackDays = null;
         performDrawerSearch();
     }
@@ -197,6 +201,7 @@ function clearDrawerSearch() {
     if (qInput) qInput.value = '';
     searchState.cursor = null;
     searchState.nextCursor = null;
+    searchState.previousCursors = [];
     searchState.lookbackDays = null;
     if (!searchDrawerPickMode()) {
         localStorage.removeItem('search_filters');
@@ -249,6 +254,9 @@ async function performDrawerSearch() {
         renderDrawerSearchResults(data);
     } catch (e) {
         container.innerHTML = `<div class="error">检索失败：${e.message}</div>`;
+        // 翻页途中请求失败时保留「上一页」，不必从头重搜
+        searchState.nextCursor = null;
+        if (searchState.previousCursors.length) renderSearchPagination(false);
     }
 }
 
@@ -260,6 +268,7 @@ function expandSearchWindow() {
     searchState.lookbackDays = next;
     searchState.cursor = null;
     searchState.nextCursor = null;
+    searchState.previousCursors = [];
     performDrawerSearch();
 }
 
@@ -490,6 +499,7 @@ function renderDrawerSearchResults(data) {
         } else {
             container.appendChild(createEl('div', 'empty', '未找到结果'));
         }
+        if (searchState.previousCursors.length) renderSearchPagination(false);
         return;
     }
 
@@ -516,21 +526,37 @@ function renderDrawerSearchResults(data) {
             toggle.hidden = !truncated;
         });
     });
+    renderSearchPagination(hasMore);
+}
+
+function renderSearchPagination(hasMore) {
+    const pagination = document.getElementById('search-pagination');
+    if (!pagination) return;
     clearEl(pagination);
 
-    const nextBtn = createEl('button', 'btn btn-secondary btn-sm', '下一页');
-    if (hasMore && searchState.nextCursor) {
-        nextBtn.addEventListener('click', loadNextSearchPage);
-    } else {
-        nextBtn.disabled = true;
-    }
+    const prevBtn = createEl('button', 'btn btn-secondary btn-sm', '上一页', { type: 'button' });
+    prevBtn.disabled = !searchState.previousCursors.length;
+    prevBtn.addEventListener('click', loadPreviousSearchPage);
 
-    pagination.appendChild(nextBtn);
+    const pageLabel = createEl('span', '', `第 ${searchState.previousCursors.length + 1} 页`);
+
+    const nextBtn = createEl('button', 'btn btn-secondary btn-sm', '下一页', { type: 'button' });
+    nextBtn.disabled = !(hasMore && searchState.nextCursor);
+    nextBtn.addEventListener('click', loadNextSearchPage);
+
+    pagination.append(prevBtn, pageLabel, nextBtn);
 }
 
 function loadNextSearchPage() {
     if (!searchState.nextCursor) return;
+    searchState.previousCursors.push(searchState.cursor);
     searchState.cursor = searchState.nextCursor;
+    performDrawerSearch();
+}
+
+function loadPreviousSearchPage() {
+    if (!searchState.previousCursors.length) return;
+    searchState.cursor = searchState.previousCursors.pop();
     performDrawerSearch();
 }
 

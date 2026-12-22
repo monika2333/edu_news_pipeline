@@ -13,7 +13,9 @@
 // 5. 条目文本里的 HTML 字符串按纯文本呈现，不产生元素；
 // 6. 条目 urls 拼进正文结尾的来源组「（来源 链接）」括号内（新标签页，只认
 //    HTTP(S)）；多个链接之间用「；」分隔；无 urls 时来源组保持「（来源）」，
-//    非 HTTP(S) 地址不渲染链接；存量 source 末尾遗留的分隔符展示前剥掉。
+//    非 HTTP(S) 地址不渲染链接；存量 source 末尾遗留的分隔符展示前剥掉；
+// 7. 全库文章检索可前后翻页：上一页沿用已翻过的游标，首页禁用上一页、末页禁用
+//    下一页；翻页失败仍可退回；重新检索回到第 1 页。
 'use strict';
 
 const test = require('node:test');
@@ -343,6 +345,59 @@ test('无 urls 或地址非 HTTP(S)：来源组保持「（来源）」且不渲
         });
     });
 });
+
+for (const mode of MODES) {
+    test(`${MODE_LABELS[mode]}页：全库文章检索可前后翻页`, async () => {
+        await withPage([archiveResponse([], [])], async (page) => {
+            const next = { '': 'c2', c2: 'c3', c3: null };
+            const cursors = [];
+            let failing = false;
+            const respond = page.server.respond;
+            page.server.respond = function (url, request) {
+                if (!url.pathname.endsWith('/articles/search')) {
+                    return respond.call(this, url, request);
+                }
+                const cursor = url.searchParams.get('cursor') || '';
+                cursors.push(cursor);
+                if (failing) return [500, {}];
+                return [200, {
+                    items: [{ article_id: `id-${cursor}`, title: `文章${cursor || 'c1'}` }],
+                    has_more: Boolean(next[cursor]),
+                    next_cursor: next[cursor],
+                    lookback_days: 30,
+                }];
+            };
+            const { document } = page;
+            const buttons = () => [...document.querySelectorAll('#search-pagination button')];
+            const click = async (button, label, prevDisabled, nextDisabled) => {
+                button.click();
+                assert.ok(await waitFor(() => (
+                    document.querySelector('#search-pagination span')?.textContent === label
+                )), `未到达${label}`);
+                assert.deepEqual(buttons().map(b => b.textContent), ['上一页', '下一页']);
+                assert.deepEqual(buttons().map(b => b.disabled), [prevDisabled, nextDisabled]);
+            };
+            const search = document.getElementById('btn-drawer-search');
+            document.getElementById('search-q').value = '教育';
+
+            await click(search, '第 1 页', true, false);
+            await click(buttons()[1], '第 2 页', false, false);
+            await click(buttons()[1], '第 3 页', false, true);
+            await click(buttons()[0], '第 2 页', false, false);
+            assert.match(document.getElementById('search-results-list').textContent, /文章c2/);
+            await click(buttons()[0], '第 1 页', true, false);
+            assert.deepEqual(cursors, ['', 'c2', 'c3', 'c2', '']);
+
+            failing = true;
+            await click(buttons()[1], '第 2 页', false, true);
+            failing = false;
+            await click(buttons()[0], '第 1 页', true, false);
+            await click(buttons()[1], '第 2 页', false, false);
+            await click(search, '第 1 页', true, false);
+            assert.equal(cursors.at(-1), '');
+        }, mode);
+    });
+}
 
 test('结束后无未处理的脚本错误', async () => {
     await withPage([archiveResponse([], [])], async () => {

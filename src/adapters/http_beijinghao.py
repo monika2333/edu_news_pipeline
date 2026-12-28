@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -12,6 +14,8 @@ from bs4 import BeautifulSoup
 from src.adapters.http_common import build_session, decode_response, html_to_markdown as common_html_to_markdown
 from src.adapters.http_linked_page_rows import build_detail_update as build_linked_detail_update
 from src.adapters.http_linked_page_rows import feed_item_to_row as linked_feed_item_to_row
+
+LOGGER = logging.getLogger(__name__)
 
 COLUMN_BASE_URL = "https://peking.bjd.com.cn/bjhrootcolumn/system/"
 DETAIL_BASE_URL = "https://peking.bjd.com.cn/content/"
@@ -37,6 +41,14 @@ CATEGORY_META_URL_TEMPLATE = (
     "https://static.bjd.com.cn/mdms-res/category/json/{channel_id}/category.json"
 )
 DEFAULT_CHANNEL_ID = "5b165687a010550e5ddc0e6a"
+# 北京日报客户端频道页（mobile.bjd.com.cn，「城事」「时事」等顶部频道）专用：
+# 首屏走 home 接口，往后翻走 page 接口（page 从 1 起，接在首屏之后）。
+CHANNEL_HOST = "mobile.bjd.com.cn"
+CHANNEL_PAGE_PATHS = frozenset({"", "/pages/article/index"})
+CHANNEL_HOME_API_URL = "https://mobile.bjd.com.cn/api/mobile/home"
+CHANNEL_PAGE_API_URL = "https://mobile.bjd.com.cn/api/mobile/page"
+DEFAULT_PATTERN = "1"
+DEFAULT_CHANNEL_LOOKBACK_DAYS = 3
 # 视频/直播稿没有可用的文字正文，对应页面「文章」页签的口径。
 NON_ARTICLE_STORY_TYPES = frozenset({"VIDEO", "LIVE"})
 _DETAIL_PATH_RE = re.compile(r"^/content/([^/?#]+)\.html$", re.IGNORECASE)
@@ -74,6 +86,23 @@ class CategoryEntry:
             }
         )
         return f"{CATEGORY_SEARCH_URL}?{query}"
+
+
+@dataclass(frozen=True)
+class ChannelEntry:
+    """北京日报客户端频道页的坐标与规整后的页面地址。"""
+
+    column_id: str
+    pattern: str
+    page_url: str
+
+    def home_url(self) -> str:
+        query = urlencode({"pattern": self.pattern, "column": self.column_id})
+        return f"{CHANNEL_HOME_API_URL}?{query}"
+
+    def more_url(self, page_number: int) -> str:
+        query = urlencode({"column": self.column_id, "page": page_number})
+        return f"{CHANNEL_PAGE_API_URL}?{query}"
 
 
 @dataclass
@@ -186,6 +215,55 @@ def parse_category_input(raw: str) -> Optional[CategoryEntry]:
     )
 
 
+def parse_channel_input(raw: str) -> Optional[ChannelEntry]:
+    """识别客户端频道页地址；不是这一类地址时返回 ``None``。
+
+    同一频道有两种写法：旧分享链接 ``/#/?uuid=…&pattern=1``（参数在 ``#`` 后面）
+    和打开后浏览器地址栏里的 ``/?column=…``，两种都规整成后者。
+    """
+
+    cleaned = (raw or "").strip().lstrip("\ufeff")
+    candidate = f"https:{cleaned}" if cleaned.startswith("//") else cleaned
+    if not re.match(r"^https?://", candidate, re.IGNORECASE):
+        if not re.match(rf"{re.escape(CHANNEL_HOST)}(?:[/?#]|$)", candidate, re.IGNORECASE):
+            return None
+        candidate = f"https://{candidate}"
+    parsed = urlsplit(candidate)
+    if (parsed.hostname or "").lower() != CHANNEL_HOST:
+        return None
+    route = urlsplit(parsed.fragment)
+    path = route.path if parsed.fragment.startswith("/") else parsed.path
+    if path.rstrip("/") not in CHANNEL_PAGE_PATHS:
+        raise ValueError(f"这不是北京日报客户端的频道页地址：{cleaned}")
+    query = {**parse_qs(route.query), **parse_qs(parsed.query)}
+    column_id = _query_value(query, "column") or _query_value(query, "uuid")
+    if not column_id:
+        raise ValueError(f"频道页地址里没有频道编号（column 或 uuid 参数）：{cleaned}")
+    pattern = _query_value(query, "pattern") or DEFAULT_PATTERN
+    for name, value in (("频道编号", column_id), ("pattern 参数", pattern)):
+        if not re.fullmatch(r"[A-Za-z0-9]+", value):
+            raise ValueError(f"频道页地址的{name}不合法：{cleaned}")
+    params = {"column": column_id}
+    if pattern != DEFAULT_PATTERN:
+        params = {"pattern": pattern, **params}
+    return ChannelEntry(
+        column_id=column_id,
+        pattern=pattern,
+        page_url=f"https://{CHANNEL_HOST}/?{urlencode(params)}",
+    )
+
+
+def parse_channel_name(payload: Any) -> Optional[str]:
+    """从 home 接口取频道名；编号不存在时站点会退回默认频道，不能当真。"""
+
+    if not isinstance(payload, dict) or payload.get("unknownColumn"):
+        return None
+    active = payload.get("active")
+    if not isinstance(active, dict):
+        return None
+    return str(active.get("alias") or active.get("name") or "").strip() or None
+
+
 def category_meta_url(entry: CategoryEntry) -> str:
     return CATEGORY_META_URL_TEMPLATE.format(channel_id=entry.channel_id)
 
@@ -213,11 +291,11 @@ def parse_column_input(raw: str) -> ColumnEntry:
     cleaned = (raw or "").strip().lstrip("\ufeff")
     if not cleaned:
         raise ValueError("Empty Beijinghao column code")
-    category_entry = parse_category_input(cleaned)
-    if category_entry is not None:
+    client_entry = parse_category_input(cleaned) or parse_channel_input(cleaned)
+    if client_entry is not None:
         return ColumnEntry(
-            column_code=category_entry.page_url,
-            page_url=category_entry.page_url,
+            column_code=client_entry.page_url,
+            page_url=client_entry.page_url,
             raw_source=cleaned,
         )
     column_code = parse_column_code(cleaned)
@@ -347,9 +425,23 @@ def _parse_category_list_payload(
 ) -> list[FeedItemLike]:
     """解析客户端检索接口（/cass/search）的一页结果。"""
 
+    return _parse_story_rows(_category_search_rows(payload), existing_ids=existing_ids)
+
+
+def _parse_story_rows(
+    rows: list[Any],
+    *,
+    existing_ids: Optional[set[str]] = None,
+    cutoff: Optional[datetime] = None,
+) -> list[FeedItemLike]:
+    """客户端检索接口与频道接口共用的稿件行解析（两者字段同构）。
+
+    给了 ``cutoff`` 时，发布时间早于它或缺失的稿件丢弃。
+    """
+
     items: list[FeedItemLike] = []
     seen: set[str] = set(existing_ids or set())
-    for row in _category_search_rows(payload):
+    for row in rows:
         if not isinstance(row, dict):
             continue
         if str(row.get("storyType") or "").strip().upper() in NON_ARTICLE_STORY_TYPES:
@@ -365,6 +457,10 @@ def _parse_category_list_payload(
             continue
         seen.add(article_id)
         publish_time_iso = _timestamp_to_iso(row.get("publishTime"))
+        if cutoff is not None and (
+            publish_time_iso is None or datetime.fromisoformat(publish_time_iso) < cutoff
+        ):
+            continue
         items.append(
             FeedItemLike(
                 title=title,
@@ -407,6 +503,63 @@ def _collect_category_items(
     return False
 
 
+def _channel_lookback_days() -> int:
+    raw = os.getenv("BEIJINGHAO_CHANNEL_LOOKBACK_DAYS")
+    try:
+        value = int(raw) if raw is not None else DEFAULT_CHANNEL_LOOKBACK_DAYS
+    except (TypeError, ValueError):
+        return DEFAULT_CHANNEL_LOOKBACK_DAYS
+    return max(0, value)
+
+
+def _channel_rows(payload: Any, *, home: bool) -> list[Any]:
+    if not isinstance(payload, dict) or not isinstance(payload.get("stories"), list):
+        raise RuntimeError("Beijinghao channel API returned invalid payload")
+    if home and payload.get("unknownColumn"):
+        # 站点对不存在的频道会返回默认频道（热点）的稿件，照收就抓错了栏目
+        raise RuntimeError("Beijinghao channel does not exist")
+    # 轮播和头条区的稿件不一定在 stories 里重复出现
+    blocks = ("slider", "important", "headlines", "stories") if home else ("stories",)
+    rows = [row for key in blocks for row in payload.get(key) or []]
+    # 频道里还混着专题卡片、外链、图集、音频，只有 COMPO 是带正文的文字稿
+    return [row for row in rows if isinstance(row, dict) and row.get("storyType") == "COMPO"]
+
+
+def _collect_channel_items(
+    entry: ChannelEntry,
+    session: requests.Session,
+    *,
+    page_count: int,
+    known_ids: set[str],
+    items: list[FeedItemLike],
+    limit: Optional[int],
+    cutoff: datetime,
+) -> bool:
+    """取首屏加 page_count 个续页；返回是否已达 limit。
+
+    首屏混着置顶和专题卡片，新稿只有十来条，而「城事」忙时一小时就能更新
+    这么多，所以默认的 1 页也要带上一个续页。
+    """
+
+    for page_number in range(0, page_count + 1):
+        response = session.get(
+            entry.home_url() if page_number == 0 else entry.more_url(page_number),
+            headers={"Referer": entry.page_url},
+            timeout=15,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        rows = _channel_rows(payload, home=page_number == 0)
+        for item in _parse_story_rows(rows, existing_ids=known_ids, cutoff=cutoff):
+            items.append(item)
+            known_ids.add(make_article_id(item.url))
+            if limit is not None and len(items) >= limit:
+                return True
+        if not payload.get("hasMore"):
+            break
+    return False
+
+
 def list_items(
     entries: list[ColumnEntry],
     limit: Optional[int] = None,
@@ -420,7 +573,31 @@ def list_items(
     session = _session()
     items: list[FeedItemLike] = []
     known_ids = set(existing_ids or set())
+    channel_cutoff = datetime.now(CHINA_TZ) - timedelta(days=_channel_lookback_days())
+    failed_channels = 0
+    last_channel_error: Optional[Exception] = None
     for entry in entries:
+        channel_entry = parse_channel_input(entry.page_url)
+        if channel_entry is not None:
+            try:
+                reached_limit = _collect_channel_items(
+                    channel_entry,
+                    session,
+                    page_count=page_count,
+                    known_ids=known_ids,
+                    items=items,
+                    limit=limit,
+                    cutoff=channel_cutoff,
+                )
+            except (requests.RequestException, RuntimeError, ValueError) as exc:
+                # 单个频道出错不能连累同一来源下的其他北京号
+                LOGGER.warning("beijinghao channel fetch failed: %s (%s)", entry.page_url, exc)
+                failed_channels += 1
+                last_channel_error = exc
+                continue
+            if reached_limit:
+                return items
+            continue
         category_entry = parse_category_input(entry.page_url)
         if category_entry is not None:
             if _collect_category_items(
@@ -446,6 +623,8 @@ def list_items(
                 known_ids.add(make_article_id(item.url))
                 if limit is not None and len(items) >= limit:
                     return items
+    if last_channel_error is not None and failed_channels == len(entries):
+        raise last_channel_error
     return items
 
 
@@ -528,6 +707,7 @@ def build_detail_update(
 
 __all__ = [
     "CategoryEntry",
+    "ChannelEntry",
     "ColumnEntry",
     "FeedItemLike",
     "build_detail_update",
@@ -540,6 +720,8 @@ __all__ = [
     "normalize_url",
     "parse_category_input",
     "parse_category_meta_name",
+    "parse_channel_input",
+    "parse_channel_name",
     "parse_column_code",
     "parse_column_input",
 ]

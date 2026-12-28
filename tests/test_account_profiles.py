@@ -183,6 +183,31 @@ def test_beijinghao_name_uses_column_page_title_transport(
     assert name == "现代教育报"
 
 
+@pytest.mark.parametrize("unknown", [False, True])
+def test_beijinghao_client_channel_name_comes_from_home_api(
+    monkeypatch: pytest.MonkeyPatch,
+    unknown: bool,
+) -> None:
+    session = _Session(
+        _Response(payload={"active": {"alias": " 城事 "}, "unknownColumn": unknown})
+    )
+    monkeypatch.setattr(http_beijinghao, "_session", lambda: session)
+    url = "https://mobile.bjd.com.cn/?column=5b1a1310e4b03aa54d764015"
+
+    def resolve() -> str:
+        return account_profiles.resolve_account_name(
+            "beijinghao", normalized_identifier=url, profile_url=url, timeout=8
+        )
+
+    if unknown:
+        # 编号不存在时站点返回默认频道，不能把默认频道名当成账号名
+        with pytest.raises(account_profiles.AccountNameUnavailable, match="没有这个频道"):
+            resolve()
+    else:
+        assert resolve() == "城事"
+    assert session.calls[0]["url"].startswith("https://mobile.bjd.com.cn/api/mobile/home?")
+
+
 def test_beijinghao_client_category_name_comes_from_category_manifest(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

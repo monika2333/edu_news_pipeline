@@ -173,6 +173,23 @@ def _resolve_beijinghao(profile_url: str, *, timeout: float) -> str:
         if name is None:
             raise AccountNameUnavailable("栏目分类接口里没有找到栏目名")
         return name
+    channel_entry = http_beijinghao.parse_channel_input(profile_url)
+    if channel_entry is not None:
+        response = _request(
+            session,
+            channel_entry.home_url(),
+            headers={"Referer": profile_url},
+            timeout=timeout,
+            page_label="频道接口",
+        )
+        try:
+            payload = response.json()
+        except (json.JSONDecodeError, requests.JSONDecodeError, ValueError) as exc:
+            raise AccountNameUnavailable("频道接口返回了无效数据") from exc
+        name = _name(http_beijinghao.parse_channel_name(payload))
+        if name is None:
+            raise AccountNameUnavailable("北京日报客户端里没有这个频道")
+        return name
     response = _request(
         session,
         profile_url,

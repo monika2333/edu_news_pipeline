@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -466,3 +466,149 @@ def test_client_category_detail_row_uses_xinwen_content() -> None:
     assert "这是正文。" in detail_row["content_markdown"]
     assert "static.bjd.com.cn/a.jpg" not in detail_row["content_markdown"]
     assert detail_row["url"] == item.url
+
+
+CHANNEL_ID = "5b1a1310e4b03aa54d764015"
+CHANNEL_URL = f"https://mobile.bjd.com.cn/?column={CHANNEL_ID}"
+CHANNEL_HOME_URL = (
+    f"https://mobile.bjd.com.cn/api/mobile/home?pattern=1&column={CHANNEL_ID}"
+)
+
+
+def _story(story_id: str, title: str, *, age_days: float = 0, story_type: str = "COMPO") -> dict[str, Any]:
+    published = datetime.now(timezone.utc) - timedelta(days=age_days)
+    return {
+        "id": story_id,
+        "title": title,
+        "url": f"https://xinwen.bjd.com.cn/content/{story_id}.html",
+        "publishTime": published.isoformat(),
+        "storyType": story_type,
+    }
+
+
+class FakeRouteSession:
+    """按完整 URL 返回接口数据；值是异常时抛出。"""
+
+    def __init__(self, routes: dict[str, Any]) -> None:
+        self.routes = routes
+        self.urls: list[str] = []
+
+    def get(self, url: str, **_kwargs: Any) -> FakeJsonResponse:
+        self.urls.append(url)
+        payload = self.routes[url]
+        if isinstance(payload, Exception):
+            raise payload
+        return FakeJsonResponse(payload)
+
+
+def _more_url(page: int, column_id: str = CHANNEL_ID) -> str:
+    return f"https://mobile.bjd.com.cn/api/mobile/page?column={column_id}&page={page}"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        f"https://mobile.bjd.com.cn/#/?uuid={CHANNEL_ID}&pattern=1",
+        f"https://mobile.bjd.com.cn/?uuid={CHANNEL_ID}&pattern=1",
+        f"mobile.bjd.com.cn/?column={CHANNEL_ID}",
+        f"//mobile.bjd.com.cn/#/pages/article/index?uuid={CHANNEL_ID}",
+        CHANNEL_URL,
+    ],
+)
+def test_channel_url_variants_share_one_identifier(raw: str) -> None:
+    entry = http_beijinghao.parse_column_input(raw)
+
+    assert entry.column_code == entry.page_url == CHANNEL_URL
+
+
+def test_channel_url_keeps_non_default_edition() -> None:
+    entry = http_beijinghao.parse_channel_input(
+        "https://mobile.bjd.com.cn/#/?uuid=6509d64be4b05b8cfa3d03b3&pattern=3"
+    )
+
+    assert entry is not None
+    assert entry.page_url == (
+        "https://mobile.bjd.com.cn/?pattern=3&column=6509d64be4b05b8cfa3d03b3"
+    )
+    assert "pattern=3" in entry.home_url()
+
+
+@pytest.mark.parametrize(
+    ("raw", "message"),
+    [
+        ("https://mobile.bjd.com.cn/", "没有频道编号"),
+        ("https://mobile.bjd.com.cn/pages/article/detail?id=s1", "不是北京日报客户端的频道页"),
+        ("https://mobile.bjd.com.cn/?column=../x", "不合法"),
+    ],
+)
+def test_channel_url_rejects_other_client_pages(raw: str, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        http_beijinghao.parse_column_input(raw)
+
+
+def test_channel_list_reads_home_blocks_and_next_page_and_drops_old_pins(
+    monkeypatch: Any,
+) -> None:
+    session = FakeRouteSession(
+        {
+            CHANNEL_HOME_URL: {
+                "slider": [_story("s1", "轮播稿")],
+                "important": [],
+                "headlines": [_story("s2", "头条稿")],
+                "stories": [
+                    _story("s1", "轮播稿"),
+                    _story("s3", "多年前的置顶稿", age_days=800),
+                    _story("s4", "专题卡片", story_type="STYLECARD"),
+                    _story("s5", "已入库"),
+                    _story("s6", "视频", story_type="VIDEO"),
+                ],
+                "hasMore": True,
+            },
+            _more_url(1): {"stories": [_story("s7", "续页稿")], "hasMore": True},
+        }
+    )
+    monkeypatch.setattr(http_beijinghao, "_session", lambda: session)
+    monkeypatch.delenv("BEIJINGHAO_CHANNEL_LOOKBACK_DAYS", raising=False)
+
+    items = http_beijinghao.list_items(
+        [http_beijinghao.parse_column_input(CHANNEL_URL)],
+        existing_ids={"beijinghao:s5"},
+    )
+
+    assert [item.title for item in items] == ["轮播稿", "头条稿", "续页稿"]
+    assert session.urls == [CHANNEL_HOME_URL, _more_url(1)]
+
+
+def test_channel_list_stops_when_site_has_no_more(monkeypatch: Any) -> None:
+    session = FakeRouteSession(
+        {CHANNEL_HOME_URL: {"stories": [_story("s1", "仅一页")], "hasMore": False}}
+    )
+    monkeypatch.setattr(http_beijinghao, "_session", lambda: session)
+
+    items = http_beijinghao.list_items(
+        [http_beijinghao.parse_column_input(CHANNEL_URL)], pages=5
+    )
+
+    assert [item.title for item in items] == ["仅一页"]
+    assert session.urls == [CHANNEL_HOME_URL]
+
+
+def test_failed_channel_does_not_block_other_accounts(monkeypatch: Any) -> None:
+    other = "5b16573ae4b02a9fe2d558fa"
+    session = FakeRouteSession(
+        {
+            # 不存在的频道：站点返回默认频道的稿件并标 unknownColumn
+            CHANNEL_HOME_URL: {"stories": [_story("s1", "默认频道稿")], "unknownColumn": True},
+            CHANNEL_HOME_URL.replace(CHANNEL_ID, other): {
+                "stories": [_story("s2", "时事稿")],
+                "hasMore": False,
+            },
+        }
+    )
+    monkeypatch.setattr(http_beijinghao, "_session", lambda: session)
+    broken = http_beijinghao.parse_column_input(CHANNEL_URL)
+    healthy = http_beijinghao.parse_column_input(CHANNEL_URL.replace(CHANNEL_ID, other))
+
+    assert [item.title for item in http_beijinghao.list_items([broken, healthy])] == ["时事稿"]
+    with pytest.raises(RuntimeError, match="does not exist"):
+        http_beijinghao.list_items([broken])

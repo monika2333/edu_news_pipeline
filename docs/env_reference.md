@@ -382,6 +382,9 @@ TENCENT_DETAIL_DELAY=0.5
 TENCENT_EXISTING_CONSECUTIVE_STOP=5
 
 # Btime / 北京时间与 Beijinghao / 北京号账号已迁入控制台设置页
+# 北京日报客户端频道页（mobile.bjd.com.cn）只收最近 N 天的稿件：频道首屏长期
+# 挂着几年前的置顶稿，不过滤会当成新稿入库。只作用于频道页，不影响北京号栏目。
+BEIJINGHAO_CHANNEL_LOOKBACK_DAYS=3
 # 北京时间视频稿语音转写（SenseVoice-Small，只用 CPU），说明见下文「北京时间视频转写」
 BTIME_ASR_ENABLED=1
 ASR_SENSEVOICE_MODEL_DIR=

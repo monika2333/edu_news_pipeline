@@ -22,9 +22,13 @@ const { bootPage, waitFor, unhandledRejections } = require('./manual_filter_harn
 const MODES = ['duty', 'admin'];
 const MODE_LABELS = { duty: '值班', admin: '管理员' };
 
-const BATCH_DECIDED_AT = '2026-10-05T06:32:05.123456Z';
+// 年份按上海时区的「今年」推算，写死会在跨年当天让「今年批次不带年份」的断言失效
+const THIS_YEAR = Number(new Intl.DateTimeFormat('en', {
+    timeZone: 'Asia/Shanghai', year: 'numeric',
+}).format(new Date()));
+const BATCH_DECIDED_AT = `${THIS_YEAR}-10-05T06:32:05.123456Z`;
 // 往年批次（按 Asia/Shanghai 与当前年不同年，下拉与行内时间都要带年份）
-const LAST_YEAR_BATCH_DECIDED_AT = '2025-11-03T01:05:00.000001Z';
+const LAST_YEAR_BATCH_DECIDED_AT = `${THIS_YEAR - 1}-11-03T01:05:00.000001Z`;
 const DISCARD_PAGE_SIZE = 30;
 
 // 生成指定批次的条目；idPrefix 避免不同批次撞 id
@@ -934,7 +938,7 @@ for (const mode of MODES) {
             assert.ok(thisYearOption && lastYearOption, '两个批次的选项都应存在');
             assert.equal(thisYearOption.textContent, '10-05 14:32 · 2 条',
                 '今年批次选项不得带年份');
-            assert.equal(lastYearOption.textContent, '2025-11-03 09:05 · 2 条',
+            assert.equal(lastYearOption.textContent, `${THIS_YEAR - 1}-11-03 09:05 · 2 条`,
                 '往年批次选项必须带年份');
 
             // 行内时间：两个批次的行格式一致
@@ -947,7 +951,7 @@ for (const mode of MODES) {
             assert.ok(thisYearRowTime && lastYearRowTime, '两批的行都应渲染');
             assert.equal(thisYearRowTime.textContent, '10-05 14:32',
                 '今年批次的行内时间不得带年份');
-            assert.equal(lastYearRowTime.textContent, '2025-11-03 09:05',
+            assert.equal(lastYearRowTime.textContent, `${THIS_YEAR - 1}-11-03 09:05`,
                 '往年批次的行内时间必须带年份');
         });
     });

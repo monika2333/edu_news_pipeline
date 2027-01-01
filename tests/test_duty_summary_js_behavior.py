@@ -36,7 +36,7 @@ def _render_page(monkeypatch: pytest.MonkeyPatch) -> str:
     )
     # /admin/duty-summary 渲染时会顺带补建未来 14 天的班次（写库）；
     # 浏览器端测试只关心模板与脚本渲染，把这一步换成空操作以避免测试写库。
-    monkeypatch.setattr(web_routes, "generate_shifts", lambda *args, **kwargs: None)
+    monkeypatch.setattr(web_routes, "ensure_upcoming_shifts", lambda *args, **kwargs: None)
     response = TestClient(app).get("/admin/duty-summary")
     assert response.status_code == 200, f"页面渲染失败：{response.status_code}"
     return response.text

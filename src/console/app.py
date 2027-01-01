@@ -32,6 +32,7 @@ from src.console.security import (
     require_csrf,
     require_role,
 )
+from src.console.shift_auto_renewal import shift_renewal_lifespan
 
 
 FAVICON_PATH = Path(__file__).parent / "web_static" / "favicon.svg"
@@ -45,6 +46,7 @@ def create_app() -> FastAPI:
         version="0.1.0",
         docs_url="/docs",
         redoc_url="/redoc",
+        lifespan=shift_renewal_lifespan,
     )
 
     @app.exception_handler(HTTPException)

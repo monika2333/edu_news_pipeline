@@ -68,12 +68,16 @@ const USERS = [
 ];
 
 class FakeAdminServer {
+    constructor(coverage) {
+        this.coverage = coverage;
+    }
+
     respond(url) {
         const pathname = url.pathname;
         if (pathname === '/api/admin/users') return [200, { items: USERS }];
         if (pathname === '/api/admin/duty-editors') return [200, { items: [] }];
         if (pathname === '/api/admin/schedules') return [200, { items: [] }];
-        if (pathname === '/api/admin/shifts') return [200, { items: [], coverage: {} }];
+        if (pathname === '/api/admin/shifts') return [200, { items: [], coverage: this.coverage }];
         return [200, {}];
     }
 
@@ -88,9 +92,9 @@ class FakeAdminServer {
     }
 }
 
-async function bootAdminPage() {
+async function bootAdminPage(coverage = {}) {
     if (!PAGE_HTML) throw new Error('缺少页面 HTML（应由 pytest 包装层提供）');
-    const server = new FakeAdminServer();
+    const server = new FakeAdminServer(coverage);
     const scriptErrors = [];
     const virtualConsole = new VirtualConsole();
     virtualConsole.on('jsdomError', (error) => scriptErrors.push(error.message));
@@ -170,6 +174,23 @@ test('A3 无命中时展示空态行', async () => {
         page.search('张 李');
         assert.deepEqual(page.visibleIds(), []);
         assert.ok(page.emptyText().includes('没有找到匹配的用户'));
+    } finally {
+        page.close();
+    }
+});
+
+test('B1 轮值表有缺口时顶部提示点名是哪几天，且不误报剩余天数', async () => {
+    const page = await bootAdminPage({
+        coverage_end: '2026-08-06T14:00:00Z',
+        remaining_days: 13,
+        warning: true,
+        unassigned_weekdays: [2, 6],
+    });
+    try {
+        const alert = page.document.getElementById('admin-alert');
+        await waitFor(() => !alert.hidden);
+        assert.match(alert.textContent, /周三、周日没有有效的值班编辑/);
+        assert.doesNotMatch(alert.textContent, /还剩/);
     } finally {
         page.close();
     }

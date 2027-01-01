@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 from src.adapters.db_postgres_core import get_adapter
@@ -10,6 +10,7 @@ from src.console.auth_service import ConsoleUser
 
 BUSINESS_TIMEZONE = ZoneInfo("Asia/Shanghai")
 SCHEDULE_WEEKDAYS = frozenset(range(7))
+AUTO_SCHEDULE_DAYS = 14
 
 
 class ShiftNotFoundError(ValueError):
@@ -81,32 +82,89 @@ def _first_coverage_date(now: datetime, boundary_hour: int) -> date:
     return local_now.date()
 
 
+def _is_active_duty_editor(user_id: str) -> bool:
+    try:
+        _require_active_duty_editor(user_id)
+    except ValueError:
+        return False
+    return True
+
+
+def _valid_assignments(
+    schedule: Sequence[Mapping[str, Any]],
+) -> tuple[dict[int, str], list[str]]:
+    """拆出模板里可用的星期与负责人，以及已停用/失效的负责人 id。"""
+    assignments = {int(item["weekday"]): str(item["user_id"]) for item in schedule}
+    inactive = [
+        user_id
+        for user_id in sorted(set(assignments.values()))
+        if not _is_active_duty_editor(user_id)
+    ]
+    valid = {
+        weekday: user_id
+        for weekday, user_id in assignments.items()
+        if user_id not in inactive
+    }
+    return valid, inactive
+
+
 def generate_shifts(
     *,
     days: int = 14,
     actor_user_id: Optional[str] = None,
     now: Optional[datetime] = None,
 ) -> dict[str, Any]:
+    """按完整的轮值模板补齐班次；模板有缺口时整体拒绝，供人工操作得到明确报错。"""
     if days < 1 or days > 90:
         raise ValueError("days must be between 1 and 90")
     schedule = get_schedule()
-    assignments = {int(item["weekday"]): str(item["user_id"]) for item in schedule}
-    missing = sorted(SCHEDULE_WEEKDAYS - set(assignments))
+    missing = sorted(SCHEDULE_WEEKDAYS - {int(item["weekday"]) for item in schedule})
     if missing:
         raise ShiftScheduleIncompleteError(
             f"Duty schedule is missing weekdays: {missing}"
         )
-    inactive_user_ids: list[str] = []
-    for user_id in sorted(set(assignments.values())):
-        try:
-            _require_active_duty_editor(user_id)
-        except ValueError:
-            inactive_user_ids.append(user_id)
+    assignments, inactive_user_ids = _valid_assignments(schedule)
     if inactive_user_ids:
         raise ShiftScheduleIncompleteError(
             "Duty schedule contains inactive or invalid editors: "
             + ", ".join(inactive_user_ids)
         )
+    return _insert_shifts(
+        assignments,
+        days=days,
+        actor_user_id=actor_user_id,
+        now=now,
+    )
+
+
+def ensure_upcoming_shifts(
+    *,
+    actor_user_id: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> dict[str, Any]:
+    """自动续期：补齐未来两周的班次。
+
+    模板某一天没有有效负责人时只跳过那一天——自动续期没有人盯着，
+    不能因为一个缺口让其他人的班次也断档。已存在的班次（含换班、已清除）不动。
+    """
+    assignments, _ = _valid_assignments(get_schedule())
+    result = _insert_shifts(
+        assignments,
+        days=AUTO_SCHEDULE_DAYS,
+        actor_user_id=actor_user_id,
+        now=now,
+    )
+    result["unassigned_weekdays"] = sorted(SCHEDULE_WEEKDAYS - set(assignments))
+    return result
+
+
+def _insert_shifts(
+    assignments: Mapping[int, str],
+    *,
+    days: int,
+    actor_user_id: Optional[str],
+    now: Optional[datetime],
+) -> dict[str, Any]:
     settings = get_settings()
     boundary_hour = settings.duty_shift_boundary_hour
     current = now or datetime.now(timezone.utc)
@@ -114,6 +172,9 @@ def generate_shifts(
     rows: list[dict[str, Any]] = []
     for offset in range(days):
         coverage_date = first_date + timedelta(days=offset)
+        user_id = assignments.get(coverage_date.weekday())
+        if user_id is None:
+            continue
         ends_at = datetime.combine(
             coverage_date,
             time(hour=boundary_hour),
@@ -122,18 +183,18 @@ def generate_shifts(
         starts_at = ends_at - timedelta(days=1)
         rows.append(
             {
-                "user_id": assignments[coverage_date.weekday()],
+                "user_id": user_id,
                 "starts_at": starts_at,
                 "ends_at": ends_at,
                 "created_by_user_id": actor_user_id,
             }
         )
-    inserted = get_adapter().shifts.insert_many(rows)
+    inserted = get_adapter().shifts.insert_many(rows) if rows else 0
     return {
         "requested": len(rows),
         "inserted": inserted,
-        "coverage_start": rows[0]["starts_at"],
-        "coverage_end": rows[-1]["ends_at"],
+        "coverage_start": rows[0]["starts_at"] if rows else None,
+        "coverage_end": rows[-1]["ends_at"] if rows else None,
     }
 
 
@@ -243,12 +304,15 @@ def require_owned_shift(
 
 def get_coverage_status(*, now: Optional[datetime] = None) -> dict[str, Any]:
     current = now or datetime.now(timezone.utc)
+    assignments, _ = _valid_assignments(get_schedule())
+    unassigned = sorted(SCHEDULE_WEEKDAYS - set(assignments))
     coverage_end = get_adapter().shifts.fetch_coverage_end()
     if coverage_end is None:
         return {
             "coverage_end": None,
             "remaining_days": 0,
             "warning": True,
+            "unassigned_weekdays": unassigned,
         }
     remaining = max(
         (coverage_end.astimezone(BUSINESS_TIMEZONE).date() - current.astimezone(BUSINESS_TIMEZONE).date()).days,
@@ -257,7 +321,8 @@ def get_coverage_status(*, now: Optional[datetime] = None) -> dict[str, Any]:
     return {
         "coverage_end": coverage_end,
         "remaining_days": remaining,
-        "warning": remaining <= 3,
+        "warning": remaining <= 3 or bool(unassigned),
+        "unassigned_weekdays": unassigned,
     }
 
 
@@ -267,6 +332,7 @@ __all__ = [
     "ShiftPermissionError",
     "ShiftScheduleIncompleteError",
     "create_shift",
+    "ensure_upcoming_shifts",
     "generate_shifts",
     "get_active_duty_editors",
     "get_coverage_status",

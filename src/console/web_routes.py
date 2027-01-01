@@ -13,10 +13,7 @@ from src.adapters.db_postgres_core import get_adapter
 from src.business_config import resolve_review_sort_keywords
 from src.console.auth_service import ConsoleUser
 from src.console.security import require_console_user, require_role
-from src.console.shifts_service import (
-    ShiftScheduleIncompleteError,
-    generate_shifts,
-)
+from src.console.shifts_service import ensure_upcoming_shifts
 
 router = APIRouter(tags=["console"], include_in_schema=False)
 
@@ -142,10 +139,7 @@ async def admin_page(
     request: Request,
     user: ConsoleUser = Depends(require_role("admin")),
 ) -> HTMLResponse:
-    try:
-        generate_shifts(days=14, actor_user_id=user.user_id)
-    except ShiftScheduleIncompleteError:
-        pass
+    ensure_upcoming_shifts(actor_user_id=user.user_id)
     version = _asset_version()
     return templates.TemplateResponse(
         "admin.html",
@@ -183,10 +177,7 @@ async def duty_summary_page(
     request: Request,
     user: ConsoleUser = Depends(require_role("admin")),
 ) -> HTMLResponse:
-    try:
-        generate_shifts(days=14, actor_user_id=user.user_id)
-    except ShiftScheduleIncompleteError:
-        pass
+    ensure_upcoming_shifts(actor_user_id=user.user_id)
     version = _asset_version()
     return templates.TemplateResponse(
         "duty_summary.html",

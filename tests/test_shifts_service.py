@@ -178,3 +178,73 @@ def test_shift_migration_preserves_manual_reassignments() -> None:
     assert "DO UPDATE" not in adapter_source.split(
         "def insert_duty_shifts", 1
     )[1].split("def create_duty_shift", 1)[0]
+
+
+def _patch_service(monkeypatch, adapter: FakeShiftAdapter) -> None:
+    monkeypatch.setattr(shifts_service, "get_adapter", lambda: adapter)
+    monkeypatch.setattr(
+        shifts_service,
+        "get_settings",
+        lambda: SimpleNamespace(duty_shift_boundary_hour=22),
+    )
+
+
+def test_ensure_upcoming_shifts_covers_two_weeks_from_current_shift(
+    monkeypatch,
+) -> None:
+    adapter = FakeShiftAdapter(_complete_schedule())
+    _patch_service(monkeypatch, adapter)
+    now = datetime(2026, 7, 24, 13, 0, tzinfo=timezone.utc)  # 21:00 in Shanghai
+
+    result = shifts_service.ensure_upcoming_shifts(now=now)
+
+    assert len(adapter.inserted_rows) == 14
+    assert adapter.inserted_rows[0]["starts_at"] <= now
+    assert adapter.inserted_rows[-1]["ends_at"].date().isoformat() == "2026-08-06"
+    assert result["unassigned_weekdays"] == []
+
+
+@pytest.mark.parametrize("gap", ["missing", "inactive"])
+def test_ensure_upcoming_shifts_only_skips_weekdays_without_valid_editor(
+    monkeypatch, gap: str
+) -> None:
+    schedule = _complete_schedule()
+    if gap == "missing":
+        del schedule[3]
+    adapter = FakeShiftAdapter(schedule)
+    if gap == "inactive":
+        adapter.users_by_id["editor-3"]["is_active"] = False
+    _patch_service(monkeypatch, adapter)
+
+    result = shifts_service.ensure_upcoming_shifts()
+
+    assert len(adapter.inserted_rows) == 12
+    assert "editor-3" not in {row["user_id"] for row in adapter.inserted_rows}
+    assert result["unassigned_weekdays"] == [3]
+
+
+def test_ensure_upcoming_shifts_tolerates_empty_template(monkeypatch) -> None:
+    adapter = FakeShiftAdapter()
+    _patch_service(monkeypatch, adapter)
+
+    result = shifts_service.ensure_upcoming_shifts()
+
+    assert result["inserted"] == 0
+    assert result["unassigned_weekdays"] == list(range(7))
+
+
+def test_coverage_status_warns_about_weekday_without_valid_editor(
+    monkeypatch,
+) -> None:
+    adapter = FakeShiftAdapter(_complete_schedule()[:-1])
+    now = datetime(2026, 7, 24, 13, 0, tzinfo=timezone.utc)
+    adapter.shifts.fetch_coverage_end = lambda: datetime(
+        2026, 8, 6, 14, 0, tzinfo=timezone.utc
+    )
+    _patch_service(monkeypatch, adapter)
+
+    status = shifts_service.get_coverage_status(now=now)
+
+    assert status["remaining_days"] == 13
+    assert status["warning"] is True
+    assert status["unassigned_weekdays"] == [6]

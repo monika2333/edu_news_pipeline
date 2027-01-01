@@ -254,7 +254,7 @@ def test_admin_page_separates_user_search_from_account_creation(
     monkeypatch: MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "src.console.web_routes.generate_shifts",
+        "src.console.web_routes.ensure_upcoming_shifts",
         lambda **kwargs: {"inserted": 0},
     )
     response = _build_client().get("/admin")
@@ -719,7 +719,7 @@ def test_duty_summary_collapses_shift_panel_by_default(
     monkeypatch: MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "src.console.web_routes.generate_shifts",
+        "src.console.web_routes.ensure_upcoming_shifts",
         lambda **kwargs: {"inserted": 0},
     )
 
@@ -796,7 +796,7 @@ def test_duty_summary_exposes_column_tabs_search_and_select_all(
     monkeypatch: MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "src.console.web_routes.generate_shifts",
+        "src.console.web_routes.ensure_upcoming_shifts",
         lambda **kwargs: {"inserted": 0},
     )
     response = _build_client().get("/admin/duty-summary")
@@ -1282,7 +1282,7 @@ def test_admin_pages_account_menu_includes_users_and_settings_entries(
     monkeypatch: MonkeyPatch, path: str
 ) -> None:
     monkeypatch.setattr(
-        "src.console.web_routes.generate_shifts",
+        "src.console.web_routes.ensure_upcoming_shifts",
         lambda **kwargs: {"inserted": 0},
     )
 

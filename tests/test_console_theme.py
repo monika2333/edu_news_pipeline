@@ -69,7 +69,7 @@ ALLOWED_COLOR_KEYWORDS = {"transparent", "currentColor", "inherit"}
 
 def _render_page(path: str, role: str | None, monkeypatch: MonkeyPatch) -> str:
     monkeypatch.setattr(
-        "src.console.web_routes.generate_shifts",
+        "src.console.web_routes.ensure_upcoming_shifts",
         lambda *args, **kwargs: {"inserted": 0},
     )
     app = create_app()

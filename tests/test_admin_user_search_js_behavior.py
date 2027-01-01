@@ -35,7 +35,7 @@ def _render_admin_page(monkeypatch: pytest.MonkeyPatch) -> str:
         role="admin",
     )
     # 渲染会顺带补建未来 14 天的班次（写库）；浏览器端测试只关心模板与脚本渲染。
-    monkeypatch.setattr(web_routes, "generate_shifts", lambda *args, **kwargs: None)
+    monkeypatch.setattr(web_routes, "ensure_upcoming_shifts", lambda *args, **kwargs: None)
     response = TestClient(app).get("/admin")
     assert response.status_code == 200, f"/admin 渲染失败：{response.status_code}"
     return response.text

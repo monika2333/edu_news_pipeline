@@ -81,7 +81,7 @@ def test_admin_settings_page_structure() -> None:
 
 def test_account_menu_highlights_current_page(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(
-        "src.console.web_routes.generate_shifts",
+        "src.console.web_routes.ensure_upcoming_shifts",
         lambda **kwargs: {"inserted": 0},
     )
     client = _build_client()
@@ -107,7 +107,7 @@ def test_account_menu_includes_settings_entry(
     monkeypatch: MonkeyPatch, path: str
 ) -> None:
     monkeypatch.setattr(
-        "src.console.web_routes.generate_shifts",
+        "src.console.web_routes.ensure_upcoming_shifts",
         lambda **kwargs: {"inserted": 0},
     )
     html = _build_client().get(path).text

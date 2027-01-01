@@ -39,7 +39,7 @@ def _render_page(path: str, role: str, monkeypatch: pytest.MonkeyPatch | None = 
     if path == "/admin/duty-summary":
         # 渲染会顺带补建未来 14 天的班次（写库）；浏览器端测试只关心模板与脚本渲染，
         # 把这一步换成空操作以避免测试写库（口径与 test_duty_summary_js_behavior.py 一致）。
-        monkeypatch.setattr(web_routes, "generate_shifts", lambda *args, **kwargs: None)
+        monkeypatch.setattr(web_routes, "ensure_upcoming_shifts", lambda *args, **kwargs: None)
     response = TestClient(app).get(path)
     assert response.status_code == 200, f"{path} 渲染失败：{response.status_code}"
     return response.text

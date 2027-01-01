@@ -274,9 +274,19 @@
         const shouldWarn = coverage?.warning;
         elements.alert.hidden = !shouldWarn;
         if (!shouldWarn) return;
-        elements.alert.textContent = coverage.coverage_end
-            ? `排班已覆盖至 ${window.formatDutyShiftDate(coverage.coverage_end)}，还剩 ${coverage.remaining_days} 天。`
-            : '目前没有有效班次，请先填写完整轮值表并生成班次。';
+        const unassigned = (coverage.unassigned_weekdays || [])
+            .map(weekday => weekdays[weekday])
+            .join('、');
+        const messages = [];
+        if (!coverage.coverage_end) {
+            messages.push('目前没有有效班次，请先填写完整轮值表并生成班次。');
+        } else if (coverage.remaining_days <= 3) {
+            messages.push(`排班已覆盖至 ${window.formatDutyShiftDate(coverage.coverage_end)}，还剩 ${coverage.remaining_days} 天。`);
+        }
+        if (unassigned) {
+            messages.push(`轮值表的${unassigned}没有有效的值班编辑，这几天不会自动排班，请补选后保存。`);
+        }
+        elements.alert.textContent = messages.join('');
     }
 
     function applyShiftsPayload(payload) {
